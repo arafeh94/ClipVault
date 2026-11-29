@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -97,6 +98,15 @@ namespace ClipVault
             set { if (actionsOpen != value) { actionsOpen = value; Notify("ActionsOpen", "ActionsOffset"); } }
         }
 
+        bool actionsShown;
+        /// <summary>Whether the action buttons are laid out. Follows ActionsOpen, but on close only after the slide back has
+        /// finished, so the buttons slide out with the card instead of vanishing first (PopupWindow drives it).</summary>
+        public bool ActionsShown
+        {
+            get { return actionsShown; }
+            set { if (actionsShown != value) { actionsShown = value; Notify("ActionsShown"); } }
+        }
+
         // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Paint and on links), so the slide is always 3 buttons wide.
         int StripWidth { get { return 118; } } // 3 buttons (34 px) per row + margins
         public GridLength ActionsWidth { get { return new GridLength(StripWidth); } }
@@ -149,7 +159,30 @@ namespace ClipVault
         public string ThirdGlyph { get { return Item.Kind == ItemKind.Text ? "Aa" : Item.Kind == ItemKind.Image ? "\uE74E" : "\uE838"; } }
         public FontFamily ThirdFont { get { return (FontFamily)Application.Current.Resources[Item.Kind == ItemKind.Text ? "UiFont" : "IconFont"]; } }
         public double ThirdSize { get { return Item.Kind == ItemKind.Text ? 13 : 14; } }
-        public string ThirdTip { get { return Item.Kind == ItemKind.Text ? "Paste as plain text" : Item.Kind == ItemKind.Image ? "Save image as\u2026" : "Open file location"; } }
+        public string ThirdTip { get { return Item.Kind == ItemKind.Text ? "Paste as plain text (right-click for more)" :Item.Kind == ItemKind.Image ? "Save image as\u2026" : "Open file location"; } }
+
+        // Smart button under the pin: fix grammar (text, right-click for more rewrites) / extract text (images). Not on links or files.
+        bool IsSmartText { get { return Item.Kind == ItemKind.Text && LinkUrl == null; } }
+        // Files: the button under the pin opens the file location (so the actions grid doesn't repeat it).
+        public Visibility SmartVis { get { return Vis(IsSmartText || Item.Kind == ItemKind.Image || Item.Kind == ItemKind.Files); } }
+        public string SmartGlyph { get { return Item.Kind == ItemKind.Files ? "\uE838" : Item.Kind == ItemKind.Image ? "\uF683" : "\uF87B"; } }
+        public Visibility ThirdVis { get { return Vis(Item.Kind != ItemKind.Files); } }
+        public string SmartTip
+        {
+            get
+            {
+                if (busy) return "Working\u2026 click to cancel";
+                if (Item.Kind == ItemKind.Files) return "Open file location";
+                return Item.Kind == ItemKind.Image ? "Extract text and paste (right-click: extract with Claude)" : "Fix grammar and paste (right-click for more)";
+            }
+        }
+        bool busy;
+        /// <summary>True while Claude or OCR works on this card: the smart button spins.</summary>
+        public bool Busy
+        {
+            get { return busy; }
+            set { if (busy != value) { busy = value; Notify("Busy", "SmartTip"); } }
+        }
 
         public static double ThumbPixelsW = 640, ThumbPixelsH = 280;
 
@@ -295,6 +328,7 @@ namespace ClipVault
 
             list.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnCardButton));
             list.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(OnCardClick), true);
+            list.AddHandler(UIElement.MouseRightButtonUpEvent, new MouseButtonEventHandler(OnCardRightClick), true);
             PreviewKeyDown += OnKey;
             PreviewTextInput += OnTextInput;
             // Our own dialogs (folder picker...) don't count. Losing focus is handled by the focus watch,
@@ -537,6 +571,7 @@ namespace ClipVault
             if (IsVisible) { HidePopup(); return; }
             target = foreground;
             shownAt = DateTime.UtcNow; // from here on, Windows pop-ups are reclaimed instead of closing us
+            list.Tag = null;           // no keyboard ring until arrow keys / Tab are used
             lostFocusTicks = 0;
             opening = true;
             Anchor where;
@@ -738,6 +773,7 @@ namespace ClipVault
             shownAt = DateTime.MinValue;
             lostFocusTicks = 0;
             SaveDetailEdits(); // closing the panel while editing keeps the edits
+            CancelSmart();     // a grammar fix / text extraction still running is dropped, never pasted later
             focusWatch.Stop();
             StopOutsideClickWatch();
             hadFocus = false;
@@ -1141,7 +1177,13 @@ namespace ClipVault
             // Sync view models with the store.
             var live = new HashSet<string>(store.Index.Items.Select(i => i.Id));
             foreach (var dead in vms.Keys.Where(k => !live.Contains(k)).ToList()) vms.Remove(dead);
-            foreach (var it in store.Index.Items) if (!vms.ContainsKey(it.Id)) vms[it.Id] = new ItemVM(it, store);
+            foreach (var it in store.Index.Items)
+            {
+                if (vms.ContainsKey(it.Id)) continue;
+                var vm = new ItemVM(it, store);
+                vm.PropertyChanged += OnActionsToggled;
+                vms[it.Id] = vm;
+            }
 
             if (currentFolder != null && store.FindFolder(currentFolder) == null) { currentFolder = null; UpdateChrome(); } // folder was deleted
 
@@ -1214,6 +1256,16 @@ namespace ClipVault
             return fe == null ? null : fe.DataContext as ItemVM;
         }
 
+        static Button ButtonOf(DependencyObject d)
+        {
+            while (d != null && !(d is ListBoxItem))
+            {
+                if (d is Button) return (Button)d;
+                d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return null;
+        }
+
         static bool InsideButton(DependencyObject d)
         {
             while (d != null && !(d is ListBoxItem))
@@ -1259,6 +1311,7 @@ namespace ClipVault
                     vm.ActionsOpen = !vm.ActionsOpen;
                     break;
                 case "claude": AskClaude(vm); break;
+                case "smart": Smart(vm, "grammar"); break;
                 case "third": Third(vm); break;
                 case "togglepin":
                     // One click pins, the next click unpins (unpinning also removes the tag).
@@ -1282,6 +1335,68 @@ namespace ClipVault
         static readonly Duration CardAnim = new Duration(TimeSpan.FromMilliseconds(150));
 
         ListBoxItem ContainerOf(ItemVM vm) { return list.ItemContainerGenerator.ContainerFromItem(vm) as ListBoxItem; }
+
+        // ----- action strip slide: smooth on big image cards -----
+
+        /// <summary>
+        /// Runs when a card's actions open or close (the slide itself is the XAML trigger on ActionsOffset).
+        /// Open: the buttons are laid out first and the card grows smoothly if it needs room for them.
+        /// Close: the buttons stay until the slide back ends, then the card shrinks smoothly.
+        /// While sliding, the card is drawn once into a cached bitmap that is moved, instead of redrawing the
+        /// thumbnail every frame (that is what stuttered on image cards on a 4K screen).
+        /// </summary>
+        void OnActionsToggled(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != "ActionsOpen") return;
+            var vm = (ItemVM)sender;
+            var c = IsVisible ? ContainerOf(vm) : null;
+            if (c == null) { vm.ActionsShown = vm.ActionsOpen; return; }
+            CacheWhileSliding(c);
+            if (vm.ActionsOpen) { ResizeSmoothly(c, () => vm.ActionsShown = true); return; }
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(190) }; // slide back is 180 ms
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                if (vm.ActionsOpen) return; // reopened meanwhile
+                var now = IsVisible ? ContainerOf(vm) : null;
+                if (now == null) vm.ActionsShown = false;
+                else ResizeSmoothly(now, () => vm.ActionsShown = false);
+            };
+            timer.Start();
+        }
+
+        /// <summary>Applies a change that alters the card's height, then animates from the old height to the new one.</summary>
+        static void ResizeSmoothly(ListBoxItem c, Action change)
+        {
+            double before = c.ActualHeight;
+            change();
+            c.UpdateLayout();
+            double after = c.ActualHeight;
+            if (Math.Abs(after - before) < 0.5) return;
+            // FillBehavior.Stop: when it ends the height goes back to automatic, which is the new height.
+            c.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(before, after, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            });
+        }
+
+        void CacheWhileSliding(ListBoxItem c)
+        {
+            var presenter = FindChild<ContentPresenter>(c);
+            var strip = presenter == null || presenter.ContentTemplate == null ? null
+                : presenter.ContentTemplate.FindName("Strip", presenter) as FrameworkElement;
+            if (strip == null) return;
+            var source = PresentationSource.FromVisual(this);
+            double dpi = source != null && source.CompositionTarget != null ? source.CompositionTarget.TransformToDevice.M11 : 1;
+            // Rendered at the screen's real pixel density, so text and thumbnails stay sharp while it moves.
+            var cache = new BitmapCache(dpi * uiScale) { SnapsToDevicePixels = true };
+            strip.CacheMode = cache;
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+            // Only the latest slide of this card removes the cache (a quick reopen sets a newer one).
+            timer.Tick += delegate { timer.Stop(); if (strip.CacheMode == cache) strip.CacheMode = null; };
+            timer.Start();
+        }
 
         static void ResetCard(ListBoxItem c)
         {
@@ -1445,6 +1560,169 @@ namespace ClipVault
             if (error != null) MessageBox.Show(error, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
+        // ---------- smart button: Claude rewrites (text) and OCR (images), then paste ----------
+
+        CancellationTokenSource smartCancel; // the running job; one at a time
+        ItemVM smartVm;
+
+        // key, menu text, icon
+        static readonly string[][] Rewrites =
+        {
+            new[] { "grammar", "Fix grammar", "\uF87B" },
+            new[] { "translate", "Translate", "\uF2B7" },
+            new[] { "shorter", "Make shorter", "\uE73F" },
+            new[] { "formal", "Make formal", "\uE821" },
+            new[] { "friendly", "Make friendlier", "\uE76E" },
+            new[] { "summarize", "Summarize", "\uE8FD" },
+        };
+
+        string Instruction(string mode)
+        {
+            switch (mode)
+            {
+                case "translate":
+                    return "Translate the text into " + store.Settings.TranslateTo + ". Keep its meaning, tone, line breaks and formatting."
+                        + " If it is already in " + store.Settings.TranslateTo + ", return it unchanged.";
+                case "shorter":
+                    return "Rewrite the text to be shorter and more concise. Keep its meaning, key details and language, and fix any grammar mistakes.";
+                case "formal":
+                    return "Rewrite the text in a more formal, professional tone. Keep its meaning and language, and fix any grammar mistakes.";
+                case "friendly":
+                    return "Rewrite the text in a friendlier, warmer, more casual tone. Keep its meaning and language, and fix any grammar mistakes.";
+                case "summarize":
+                    return "Summarize the text in a few short sentences, in the same language as the text.";
+                default:
+                    return "Fix the grammar, spelling and punctuation of the text. Change nothing else: keep its meaning, wording where possible,"
+                        + " tone, language, line breaks and formatting. If it is already correct, return it unchanged.";
+            }
+        }
+
+        void OnCardRightClick(object sender, MouseButtonEventArgs e)
+        {
+            var btn = ButtonOf(e.OriginalSource as DependencyObject);
+            if (btn == null) return;
+            if (btn.Tag as string == "third")
+            {
+                var tvm = btn.DataContext as ItemVM;
+                if (tvm != null && tvm.Item.Kind == ItemKind.Text) { e.Handled = true; ShowPasteAsMenu(btn, tvm); }
+                return;
+            }
+            if (btn.Tag as string != "smart") return;
+            var vm = btn.DataContext as ItemVM;
+            if (vm == null || vm.Busy || vm.Item.Kind == ItemKind.Files) return;
+            e.Handled = true;
+            var menu = new ContextMenu { PlacementTarget = btn, Placement = PlacementMode.Bottom };
+            if (vm.Item.Kind == ItemKind.Image)
+            {
+                var fast = new MenuItem { Header = "Extract text (fast, offline)", Tag = "\uF683" };
+                fast.Click += delegate { Smart(vm, "ocr"); };
+                var ai = new MenuItem { Header = "Extract with Claude (more accurate)", Tag = "\uE890" };
+                ai.Click += delegate { Smart(vm, "claudeocr"); };
+                menu.Items.Add(fast);
+                menu.Items.Add(ai);
+                menu.IsOpen = true;
+                return;
+            }
+            foreach (var r in Rewrites)
+            {
+                string mode = r[0];
+                var mi = new MenuItem { Header = mode == "translate" ? "Translate to " + store.Settings.TranslateTo : r[1], Tag = r[2] };
+                mi.Click += delegate { Smart(vm, mode); };
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        void CancelSmart()
+        {
+            if (smartCancel == null) return;
+            smartCancel.Cancel();
+            smartCancel = null;
+            if (smartVm != null) smartVm.Busy = false;
+            smartVm = null;
+        }
+
+        /// <summary>Text: rewrites it with Claude (<paramref name="mode"/>). Image: reads its text with Windows OCR. Then pastes the result,
+        /// which also lands in the history. The popup stays open meanwhile; clicking again, Esc or closing the popup cancels.</summary>
+        async void Smart(ItemVM vm, string mode)
+        {
+            if (vm.Item.Kind == ItemKind.Files) { Third(vm); return; } // open file location
+            if (vm.Busy) { CancelSmart(); return; } // second click = cancel
+            CancelSmart();
+            var cts = new CancellationTokenSource();
+            smartCancel = cts;
+            smartVm = vm;
+            vm.Busy = true;
+            var it = vm.Item;
+            var sw = Stopwatch.StartNew();
+            string result = null, error = null;
+            try
+            {
+                if (it.Kind == ItemKind.Image)
+                {
+                    string png = store.FilePath(it, ".png");
+                    result = mode == "claudeocr"
+                        ? await Task.Run(() => Claude.ExtractText(png, cts.Token))
+                        : await Ocr.ReadAsync(png);
+                    if (result.Trim().Length == 0) error = "No text was found in this image.";
+                }
+                else
+                {
+                    string text = store.GetText(it), instruction = Instruction(mode);
+                    result = await Task.Run(() => Claude.Rewrite(text, instruction, cts.Token));
+                    if (result.Trim().Length == 0) error = "Claude returned no text.";
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log.Write(ex); error = ex.Message; }
+
+            if (cts.IsCancellationRequested || smartCancel != cts) return; // cancelled or the popup closed: drop it
+            smartCancel = null;
+            smartVm = null;
+            vm.Busy = false;
+            if (!IsVisible) return;
+            if (error != null)
+            {
+                pasting = true; // keep the popup open behind the message
+                try { MessageBox.Show(this, error, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning); }
+                finally { pasting = false; }
+                Activate();
+                return;
+            }
+            await PasteNewText(result, (it.Kind == ItemKind.Image ? (mode == "claudeocr" ? "text extracted by Claude" : "extracted text") : mode) + " after " + sw.ElapsedMilliseconds + " ms");
+        }
+
+        /// <summary>Adds text to the history as a new card and pastes it as plain text.</summary>
+        async Task PasteNewText(string text, string what)
+        {
+            var added = store.AddText(text, null, null);
+            if (!await clipboard.PutAsync(added, true)) { Log.Write("Paste (" + what + "): couldn't put the text on the clipboard"); return; }
+            await ReturnAndPaste(null, what);
+        }
+
+        /// <summary>Right-click on Aa: offline "paste as..." conversions that apply to this text (one line, JSON, case, table...).</summary>
+        void ShowPasteAsMenu(Button anchor, ItemVM vm)
+        {
+            var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
+            string text = store.GetText(vm.Item);
+            foreach (var tool in TextTools.For(text))
+            {
+                var t = tool;
+                if (t.GroupStart) menu.Items.Add(new Separator());
+                var mi = new MenuItem { Header = t.Label, Tag = t.Glyph };
+                mi.Click += async delegate
+                {
+                    string result;
+                    try { result = t.Apply(text); }
+                    catch (Exception ex) { Log.Write(ex); return; }
+                    await PasteNewText(result, "paste as: " + t.Label);
+                };
+                menu.Items.Add(mi);
+            }
+            if (menu.Items.Count == 0) return;
+            menu.IsOpen = true;
+        }
+
         // ---------- pasting ----------
 
         async void Paste(ItemVM vm, bool plain)
@@ -1494,6 +1772,13 @@ namespace ClipVault
 
         void OnKey(object sender, KeyEventArgs e)
         {
+            // Show the keyboard position ring once the keyboard is used to move around (see Popup.xaml).
+            switch (e.Key)
+            {
+                case Key.Up: case Key.Down: case Key.Tab: case Key.PageUp: case Key.PageDown: case Key.Home: case Key.End:
+                    list.Tag = "kb";
+                    break;
+            }
             if (page != Page.List)
             {
                 // On the settings page or an expanded item: Esc goes back to the list.

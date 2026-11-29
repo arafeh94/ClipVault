@@ -250,6 +250,16 @@ namespace ClipVault
                 sizeOptions.Children.Add(rb);
             }
 
+            var translate = (TextBox)Root.FindName("TranslateTo");
+            translate.Text = store.Settings.TranslateTo;
+            Action saveTranslate = () =>
+            {
+                string lang = translate.Text.Trim();
+                if (lang.Length == 0) { translate.Text = store.Settings.TranslateTo; return; }
+                if (lang != store.Settings.TranslateTo) { store.Settings.TranslateTo = lang; store.SaveSettings(); }
+            };
+            translate.LostKeyboardFocus += delegate { saveTranslate(); };
+            translate.KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { saveTranslate(); e.Handled = true; } };
             folder.LostKeyboardFocus += delegate { SaveFolder(); };
             folder.KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { SaveFolder(); e.Handled = true; } };
             ((Button)Root.FindName("Browse")).Click += delegate

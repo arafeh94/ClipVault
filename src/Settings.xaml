@@ -150,6 +150,10 @@
                         <Button x:Name="Browse" Grid.Column="1" Style="{DynamicResource IconButton}" Content="&#xE8DA;" Margin="4,0,0,0" ToolTip="Choose folder" />
                     </Grid>
                     <TextBlock x:Name="ClaudeStatus" FontSize="12" Foreground="{DynamicResource Fg3Brush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+                    <TextBlock Text="Translate to" Margin="0,12,0,0" />
+                    <TextBlock Text="Language for Translate in the grammar button's right-click menu" FontSize="12"
+                               Foreground="{DynamicResource Fg3Brush}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                    <TextBox x:Name="TranslateTo" />
                 </StackPanel>
             </Border>
 
