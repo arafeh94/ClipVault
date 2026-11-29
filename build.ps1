@@ -48,6 +48,10 @@ $csc = @(
     "-r:$fw\System.Xaml.dll", '-r:System.dll', '-r:System.Core.dll', '-r:System.Xml.dll',
     '-r:System.Drawing.dll', '-r:System.Windows.Forms.dll', '-r:System.Runtime.Serialization.dll',
     '-r:System.Web.Extensions.dll', '-r:System.Security.dll',
+    # Windows OCR (Ocr.cs): WinRT metadata that ships with Windows 10/11
+    "-r:$fw\System.Runtime.dll", "-r:$fw\System.Runtime.WindowsRuntime.dll",
+    "-r:$env:WINDIR\System32\WinMetadata\Windows.Foundation.winmd", "-r:$env:WINDIR\System32\WinMetadata\Windows.Media.winmd",
+    "-r:$env:WINDIR\System32\WinMetadata\Windows.Graphics.winmd", "-r:$env:WINDIR\System32\WinMetadata\Windows.Storage.winmd",
     "-resource:$src\Popup.xaml,Popup.xaml",
     "-resource:$src\Settings.xaml,Settings.xaml",
     "-resource:$src\Styles.xaml,Styles.xaml",

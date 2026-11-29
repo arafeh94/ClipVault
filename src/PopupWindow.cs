@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -151,6 +152,26 @@ namespace ClipVault
         public double ThirdSize { get { return Item.Kind == ItemKind.Text ? 13 : 14; } }
         public string ThirdTip { get { return Item.Kind == ItemKind.Text ? "Paste as plain text" : Item.Kind == ItemKind.Image ? "Save image as\u2026" : "Open file location"; } }
 
+        // Smart button under the pin: fix grammar (text, right-click for more rewrites) / extract text (images). Not on links or files.
+        bool IsSmartText { get { return Item.Kind == ItemKind.Text && LinkUrl == null; } }
+        public Visibility SmartVis { get { return Vis(IsSmartText || Item.Kind == ItemKind.Image); } }
+        public string SmartGlyph { get { return Item.Kind == ItemKind.Image ? "" : ""; } }
+        public string SmartTip
+        {
+            get
+            {
+                if (busy) return "Working… click to cancel";
+                return Item.Kind == ItemKind.Image ? "Extract text and paste" : "Fix grammar and paste (right-click for more)";
+            }
+        }
+        bool busy;
+        /// <summary>True while Claude or OCR works on this card: the smart button spins.</summary>
+        public bool Busy
+        {
+            get { return busy; }
+            set { if (busy != value) { busy = value; Notify("Busy", "SmartTip"); } }
+        }
+
         public static double ThumbPixelsW = 640, ThumbPixelsH = 280;
 
         /// <summary>Small decoded thumbnail, loaded in the background on first use and dropped when the popup closes.</summary>
@@ -295,6 +316,7 @@ namespace ClipVault
 
             list.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(OnCardButton));
             list.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(OnCardClick), true);
+            list.AddHandler(UIElement.MouseRightButtonUpEvent, new MouseButtonEventHandler(OnCardRightClick), true);
             PreviewKeyDown += OnKey;
             PreviewTextInput += OnTextInput;
             // Our own dialogs (folder picker...) don't count. Losing focus is handled by the focus watch,
@@ -738,6 +760,7 @@ namespace ClipVault
             shownAt = DateTime.MinValue;
             lostFocusTicks = 0;
             SaveDetailEdits(); // closing the panel while editing keeps the edits
+            CancelSmart();     // a grammar fix / text extraction still running is dropped, never pasted later
             focusWatch.Stop();
             StopOutsideClickWatch();
             hadFocus = false;
@@ -1214,6 +1237,16 @@ namespace ClipVault
             return fe == null ? null : fe.DataContext as ItemVM;
         }
 
+        static Button ButtonOf(DependencyObject d)
+        {
+            while (d != null && !(d is ListBoxItem))
+            {
+                if (d is Button) return (Button)d;
+                d = d is Visual || d is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return null;
+        }
+
         static bool InsideButton(DependencyObject d)
         {
             while (d != null && !(d is ListBoxItem))
@@ -1259,6 +1292,7 @@ namespace ClipVault
                     vm.ActionsOpen = !vm.ActionsOpen;
                     break;
                 case "claude": AskClaude(vm); break;
+                case "smart": Smart(vm, "grammar"); break;
                 case "third": Third(vm); break;
                 case "togglepin":
                     // One click pins, the next click unpins (unpinning also removes the tag).
@@ -1443,6 +1477,117 @@ namespace ClipVault
             catch (Exception ex) { Log.Write(ex); error = ex.Message; }
             HidePopup();
             if (error != null) MessageBox.Show(error, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        // ---------- smart button: Claude rewrites (text) and OCR (images), then paste ----------
+
+        CancellationTokenSource smartCancel; // the running job; one at a time
+        ItemVM smartVm;
+
+        // key, menu text, icon
+        static readonly string[][] Rewrites =
+        {
+            new[] { "grammar", "Fix grammar", "" },
+            new[] { "translate", "Translate", "" },
+            new[] { "shorter", "Make shorter", "" },
+            new[] { "formal", "Make formal", "" },
+            new[] { "friendly", "Make friendlier", "" },
+            new[] { "summarize", "Summarize", "" },
+        };
+
+        string Instruction(string mode)
+        {
+            switch (mode)
+            {
+                case "translate":
+                    return "Translate the text into " + store.Settings.TranslateTo + ". Keep its meaning, tone, line breaks and formatting."
+                        + " If it is already in " + store.Settings.TranslateTo + ", return it unchanged.";
+                case "shorter":
+                    return "Rewrite the text to be shorter and more concise. Keep its meaning, key details and language, and fix any grammar mistakes.";
+                case "formal":
+                    return "Rewrite the text in a more formal, professional tone. Keep its meaning and language, and fix any grammar mistakes.";
+                case "friendly":
+                    return "Rewrite the text in a friendlier, warmer, more casual tone. Keep its meaning and language, and fix any grammar mistakes.";
+                case "summarize":
+                    return "Summarize the text in a few short sentences, in the same language as the text.";
+                default:
+                    return "Fix the grammar, spelling and punctuation of the text. Change nothing else: keep its meaning, wording where possible,"
+                        + " tone, language, line breaks and formatting. If it is already correct, return it unchanged.";
+            }
+        }
+
+        void OnCardRightClick(object sender, MouseButtonEventArgs e)
+        {
+            var btn = ButtonOf(e.OriginalSource as DependencyObject);
+            if (btn == null || btn.Tag as string != "smart") return;
+            var vm = btn.DataContext as ItemVM;
+            if (vm == null || vm.Item.Kind != ItemKind.Text || vm.Busy) return;
+            e.Handled = true;
+            var menu = new ContextMenu { PlacementTarget = btn, Placement = PlacementMode.Bottom };
+            foreach (var r in Rewrites)
+            {
+                string mode = r[0];
+                var mi = new MenuItem { Header = mode == "translate" ? "Translate to " + store.Settings.TranslateTo : r[1], Tag = r[2] };
+                mi.Click += delegate { Smart(vm, mode); };
+                menu.Items.Add(mi);
+            }
+            menu.IsOpen = true;
+        }
+
+        void CancelSmart()
+        {
+            if (smartCancel == null) return;
+            smartCancel.Cancel();
+            smartCancel = null;
+            if (smartVm != null) smartVm.Busy = false;
+            smartVm = null;
+        }
+
+        /// <summary>Text: rewrites it with Claude (<paramref name="mode"/>). Image: reads its text with Windows OCR. Then pastes the result,
+        /// which also lands in the history. The popup stays open meanwhile; clicking again, Esc or closing the popup cancels.</summary>
+        async void Smart(ItemVM vm, string mode)
+        {
+            if (vm.Busy) { CancelSmart(); return; } // second click = cancel
+            CancelSmart();
+            var cts = new CancellationTokenSource();
+            smartCancel = cts;
+            smartVm = vm;
+            vm.Busy = true;
+            var it = vm.Item;
+            var sw = Stopwatch.StartNew();
+            string result = null, error = null;
+            try
+            {
+                if (it.Kind == ItemKind.Image)
+                {
+                    result = await Ocr.ReadAsync(store.FilePath(it, ".png"));
+                    if (result.Trim().Length == 0) error = "No text was found in this image.";
+                }
+                else
+                {
+                    string text = store.GetText(it), instruction = Instruction(mode);
+                    result = await Task.Run(() => Claude.Rewrite(text, instruction, cts.Token));
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { Log.Write(ex); error = ex.Message; }
+
+            if (cts.IsCancellationRequested || smartCancel != cts) return; // cancelled or the popup closed: drop it
+            smartCancel = null;
+            smartVm = null;
+            vm.Busy = false;
+            if (!IsVisible) return;
+            if (error != null)
+            {
+                pasting = true; // keep the popup open behind the message
+                try { MessageBox.Show(this, error, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning); }
+                finally { pasting = false; }
+                Activate();
+                return;
+            }
+            var added = store.AddText(result, null, null);
+            if (!await clipboard.PutAsync(added, true)) { Log.Write("Smart " + mode + ": couldn't put the result on the clipboard"); return; }
+            await ReturnAndPaste(null, (it.Kind == ItemKind.Image ? "extracted text" : mode) + " after " + sw.ElapsedMilliseconds + " ms");
         }
 
         // ---------- pasting ----------

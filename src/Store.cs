@@ -72,6 +72,7 @@ namespace ClipVault
         [DataMember] public int MaxItems = 500;
         [DataMember] public bool StartWithWindows = true;
         [DataMember] public string ClaudeFolder;
+        [DataMember] public string TranslateTo;     // target language of the card's "Translate" rewrite
         [DataMember] public double UiScale = 1.0;   // 1.0 = same size as the Windows clipboard panel
         [DataMember] public List<string> RecentEmoji = new List<string>();
         // Sync through ClipVault's Firebase project. Token and key are encrypted for this Windows user (DPAPI).
@@ -173,6 +174,7 @@ namespace ClipVault
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             if (string.IsNullOrEmpty(Settings.ClaudeFolder) || string.Equals(Settings.ClaudeFolder.TrimEnd('\\'), home.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 Settings.ClaudeFolder = Path.Combine(home, "ClaudeChat");
+            if (string.IsNullOrWhiteSpace(Settings.TranslateTo)) Settings.TranslateTo = "English";
             if (Settings.MaxItems < 10) Settings.MaxItems = 10;
             if (Settings.UiScale < 0.8 || Settings.UiScale > 2) Settings.UiScale = 1.0;
         }

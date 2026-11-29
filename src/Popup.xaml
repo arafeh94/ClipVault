@@ -203,6 +203,51 @@
                                                 <TextBlock Text="&#xE718;" Foreground="{Binding PinBrush}" />
                                             </Grid>
                                         </Button>
+                                        <!-- Text: fix grammar and paste (right-click: translate, shorter, formal...). Images: extract text and paste.
+                                             Spins while Claude / OCR works; clicking it again cancels. -->
+                                        <Button Tag="smart" Style="{DynamicResource IconButton}" ToolTip="{Binding SmartTip}" Visibility="{Binding SmartVis}"
+                                                FontSize="15" Width="32" Height="28" Margin="0,2,0,0">
+                                            <Grid IsHitTestVisible="False">
+                                                <TextBlock Text="{Binding SmartGlyph}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Busy}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Hidden" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <Ellipse Width="14" Height="14" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeDashArray="4.5 2.5"
+                                                         StrokeDashCap="Round" RenderTransformOrigin="0.5,0.5">
+                                                    <Ellipse.RenderTransform>
+                                                        <RotateTransform />
+                                                    </Ellipse.RenderTransform>
+                                                    <Ellipse.Style>
+                                                        <Style TargetType="Ellipse">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Busy}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                    <DataTrigger.EnterActions>
+                                                                        <BeginStoryboard x:Name="Spin">
+                                                                            <Storyboard>
+                                                                                <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
+                                                                                                 From="0" To="360" Duration="0:0:0.9" RepeatBehavior="Forever" />
+                                                                            </Storyboard>
+                                                                        </BeginStoryboard>
+                                                                    </DataTrigger.EnterActions>
+                                                                    <DataTrigger.ExitActions>
+                                                                        <StopStoryboard BeginStoryboardName="Spin" />
+                                                                    </DataTrigger.ExitActions>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Ellipse.Style>
+                                                </Ellipse>
+                                            </Grid>
+                                        </Button>
                                     </StackPanel>
                                 </Grid>
 
