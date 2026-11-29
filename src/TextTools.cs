@@ -33,52 +33,52 @@ namespace ClipVault
                 list.Add(new TextTool { Label = label, Glyph = glyph, Apply = f, GroupStart = group && list.Count > 0 });
                 group = false;
             };
-            if (OneLine(t) != t) add("Paste as one line", "", OneLine);
-            if (multi && RemoveBreaks(t) != OneLine(t)) add("Remove line breaks", "", RemoveBreaks);
-            if (Tidy(t) != t) add("Trim extra spaces and blank lines", "", Tidy);
+            if (OneLine(t) != t) add("Paste as one line", "\uE8E4", OneLine);
+            if (multi && RemoveBreaks(t) != OneLine(t)) add("Remove line breaks", "\uEA37", RemoveBreaks);
+            if (Tidy(t) != t) add("Trim extra spaces and blank lines", "\uE75C", Tidy);
 
             // Structure
             group = true;
             string pretty, minified;
             if (TryJson(t, out pretty, out minified))
             {
-                if (pretty != t) add("Format JSON", "", s => pretty);
-                if (minified != t.Trim()) add("Minify JSON", "", s => minified);
+                if (pretty != t) add("Format JSON", "\uE943", s => pretty);
+                if (minified != t.Trim()) add("Minify JSON", "\uE73F", s => minified);
             }
             string table = MarkdownTable(lines);
-            if (table != null) add("Markdown table", "", s => table);
+            if (table != null) add("Markdown table", "\uE80A", s => table);
             string decoded = DecodeBase64(t);
             if (decoded == null && IsIdentifierList(lines))
             {
                 foreach (var c in new[] { "camelCase", "PascalCase", "snake_case", "kebab-case" })
                 {
                     string style = c, converted = PerLine(t, l => ConvertCase(l, style));
-                    if (converted != t) add(style, "", s => converted);
+                    if (converted != t) add(style, "\uE8D2", s => converted);
                 }
             }
             bool isPath = LooksLikePath(lines);
             if (isPath)
             {
-                if (t.IndexOf('\\') >= 0) add("Use forward slashes  /", "", s => s.Replace('\\', '/'));
-                if (t.IndexOf('/') >= 0) add("Use backslashes  \\", "", s => s.Replace('/', '\\'));
+                if (t.IndexOf('\\') >= 0) add("Use forward slashes  /", "\uE8AB", s => s.Replace('\\', '/'));
+                if (t.IndexOf('/') >= 0) add("Use backslashes  \\", "\uE8AB", s => s.Replace('/', '\\'));
             }
 
             // Encode / decode / escape
             group = true;
-            if (decoded != null) add("Decode Base64", "", s => decoded);
+            if (decoded != null) add("Decode Base64", "\uE8AC", s => decoded);
             if (Regex.IsMatch(t, "%[0-9A-Fa-f]{2}"))
             {
                 string url = SafeUnescape(t);
-                if (url != null && url != t) add("Decode URL", "", s => url);
+                if (url != null && url != t) add("Decode URL", "\uE8AC", s => url);
             }
             if (!isPath && Regex.IsMatch(t, @"\\[nrt""\\/'u]")) // C:\new\test is a path, not escapes
             {
                 string un = Unescape(t);
-                if (un != t) add("Unescape  \\n \\\"", "", s => un);
+                if (un != t) add("Unescape  \\n \\\"", "\uE8AC", s => un);
             }
-            if (Escape(t) != t) add("Escape for a string  \\n \\\"", "", Escape);
-            if (EncodeUrl(t) != t) add("Encode URL", "", EncodeUrl);
-            add("Encode Base64", "", s => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)));
+            if (Escape(t) != t) add("Escape for a string  \\n \\\"", "\uE943", Escape);
+            if (EncodeUrl(t) != t) add("Encode URL", "\uE8AB", EncodeUrl);
+            add("Encode Base64", "\uE8AB", s => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)));
             return list;
         }
 
