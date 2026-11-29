@@ -259,7 +259,7 @@
                                         <Style TargetType="UniformGrid">
                                             <Setter Property="Visibility" Value="Collapsed" />
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding ActionsOpen}" Value="True">
+                                                <DataTrigger Binding="{Binding ActionsShown}" Value="True">
                                                     <Setter Property="Visibility" Value="Visible" />
                                                 </DataTrigger>
                                             </Style.Triggers>

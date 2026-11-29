@@ -98,6 +98,15 @@ namespace ClipVault
             set { if (actionsOpen != value) { actionsOpen = value; Notify("ActionsOpen", "ActionsOffset"); } }
         }
 
+        bool actionsShown;
+        /// <summary>Whether the action buttons are laid out. Follows ActionsOpen, but on close only after the slide back has
+        /// finished, so the buttons slide out with the card instead of vanishing first (PopupWindow drives it).</summary>
+        public bool ActionsShown
+        {
+            get { return actionsShown; }
+            set { if (actionsShown != value) { actionsShown = value; Notify("ActionsShown"); } }
+        }
+
         // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Paint and on links), so the slide is always 3 buttons wide.
         int StripWidth { get { return 118; } } // 3 buttons (34 px) per row + margins
         public GridLength ActionsWidth { get { return new GridLength(StripWidth); } }
@@ -1164,7 +1173,13 @@ namespace ClipVault
             // Sync view models with the store.
             var live = new HashSet<string>(store.Index.Items.Select(i => i.Id));
             foreach (var dead in vms.Keys.Where(k => !live.Contains(k)).ToList()) vms.Remove(dead);
-            foreach (var it in store.Index.Items) if (!vms.ContainsKey(it.Id)) vms[it.Id] = new ItemVM(it, store);
+            foreach (var it in store.Index.Items)
+            {
+                if (vms.ContainsKey(it.Id)) continue;
+                var vm = new ItemVM(it, store);
+                vm.PropertyChanged += OnActionsToggled;
+                vms[it.Id] = vm;
+            }
 
             if (currentFolder != null && store.FindFolder(currentFolder) == null) { currentFolder = null; UpdateChrome(); } // folder was deleted
 
@@ -1316,6 +1331,68 @@ namespace ClipVault
         static readonly Duration CardAnim = new Duration(TimeSpan.FromMilliseconds(150));
 
         ListBoxItem ContainerOf(ItemVM vm) { return list.ItemContainerGenerator.ContainerFromItem(vm) as ListBoxItem; }
+
+        // ----- action strip slide: smooth on big image cards -----
+
+        /// <summary>
+        /// Runs when a card's actions open or close (the slide itself is the XAML trigger on ActionsOffset).
+        /// Open: the buttons are laid out first and the card grows smoothly if it needs room for them.
+        /// Close: the buttons stay until the slide back ends, then the card shrinks smoothly.
+        /// While sliding, the card is drawn once into a cached bitmap that is moved, instead of redrawing the
+        /// thumbnail every frame (that is what stuttered on image cards on a 4K screen).
+        /// </summary>
+        void OnActionsToggled(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName != "ActionsOpen") return;
+            var vm = (ItemVM)sender;
+            var c = IsVisible ? ContainerOf(vm) : null;
+            if (c == null) { vm.ActionsShown = vm.ActionsOpen; return; }
+            CacheWhileSliding(c);
+            if (vm.ActionsOpen) { ResizeSmoothly(c, () => vm.ActionsShown = true); return; }
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(190) }; // slide back is 180 ms
+            timer.Tick += delegate
+            {
+                timer.Stop();
+                if (vm.ActionsOpen) return; // reopened meanwhile
+                var now = IsVisible ? ContainerOf(vm) : null;
+                if (now == null) vm.ActionsShown = false;
+                else ResizeSmoothly(now, () => vm.ActionsShown = false);
+            };
+            timer.Start();
+        }
+
+        /// <summary>Applies a change that alters the card's height, then animates from the old height to the new one.</summary>
+        static void ResizeSmoothly(ListBoxItem c, Action change)
+        {
+            double before = c.ActualHeight;
+            change();
+            c.UpdateLayout();
+            double after = c.ActualHeight;
+            if (Math.Abs(after - before) < 0.5) return;
+            // FillBehavior.Stop: when it ends the height goes back to automatic, which is the new height.
+            c.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(before, after, TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            });
+        }
+
+        void CacheWhileSliding(ListBoxItem c)
+        {
+            var presenter = FindChild<ContentPresenter>(c);
+            var strip = presenter == null || presenter.ContentTemplate == null ? null
+                : presenter.ContentTemplate.FindName("Strip", presenter) as FrameworkElement;
+            if (strip == null) return;
+            var source = PresentationSource.FromVisual(this);
+            double dpi = source != null && source.CompositionTarget != null ? source.CompositionTarget.TransformToDevice.M11 : 1;
+            // Rendered at the screen's real pixel density, so text and thumbnails stay sharp while it moves.
+            var cache = new BitmapCache(dpi * uiScale) { SnapsToDevicePixels = true };
+            strip.CacheMode = cache;
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+            // Only the latest slide of this card removes the cache (a quick reopen sets a newer one).
+            timer.Tick += delegate { timer.Stop(); if (strip.CacheMode == cache) strip.CacheMode = null; };
+            timer.Start();
+        }
 
         static void ResetCard(ListBoxItem c)
         {
