@@ -155,13 +155,13 @@ namespace ClipVault
         // Smart button under the pin: fix grammar (text, right-click for more rewrites) / extract text (images). Not on links or files.
         bool IsSmartText { get { return Item.Kind == ItemKind.Text && LinkUrl == null; } }
         public Visibility SmartVis { get { return Vis(IsSmartText || Item.Kind == ItemKind.Image); } }
-        public string SmartGlyph { get { return Item.Kind == ItemKind.Image ? "" : ""; } }
+        public string SmartGlyph { get { return Item.Kind == ItemKind.Image ? "\uF683" : "\uF87B"; } }
         public string SmartTip
         {
             get
             {
-                if (busy) return "Working… click to cancel";
-                return Item.Kind == ItemKind.Image ? "Extract text and paste" : "Fix grammar and paste (right-click for more)";
+                if (busy) return "Working\u2026 click to cancel";
+                return Item.Kind == ItemKind.Image ? "Extract text and paste (right-click: extract with Claude)" : "Fix grammar and paste (right-click for more)";
             }
         }
         bool busy;
@@ -1487,12 +1487,12 @@ namespace ClipVault
         // key, menu text, icon
         static readonly string[][] Rewrites =
         {
-            new[] { "grammar", "Fix grammar", "" },
-            new[] { "translate", "Translate", "" },
-            new[] { "shorter", "Make shorter", "" },
-            new[] { "formal", "Make formal", "" },
-            new[] { "friendly", "Make friendlier", "" },
-            new[] { "summarize", "Summarize", "" },
+            new[] { "grammar", "Fix grammar", "\uF87B" },
+            new[] { "translate", "Translate", "\uF2B7" },
+            new[] { "shorter", "Make shorter", "\uE73F" },
+            new[] { "formal", "Make formal", "\uE821" },
+            new[] { "friendly", "Make friendlier", "\uE76E" },
+            new[] { "summarize", "Summarize", "\uE8FD" },
         };
 
         string Instruction(string mode)
@@ -1521,9 +1521,20 @@ namespace ClipVault
             var btn = ButtonOf(e.OriginalSource as DependencyObject);
             if (btn == null || btn.Tag as string != "smart") return;
             var vm = btn.DataContext as ItemVM;
-            if (vm == null || vm.Item.Kind != ItemKind.Text || vm.Busy) return;
+            if (vm == null || vm.Busy) return;
             e.Handled = true;
             var menu = new ContextMenu { PlacementTarget = btn, Placement = PlacementMode.Bottom };
+            if (vm.Item.Kind == ItemKind.Image)
+            {
+                var fast = new MenuItem { Header = "Extract text (fast, offline)", Tag = "\uF683" };
+                fast.Click += delegate { Smart(vm, "ocr"); };
+                var ai = new MenuItem { Header = "Extract with Claude (more accurate)", Tag = "\uE890" };
+                ai.Click += delegate { Smart(vm, "claudeocr"); };
+                menu.Items.Add(fast);
+                menu.Items.Add(ai);
+                menu.IsOpen = true;
+                return;
+            }
             foreach (var r in Rewrites)
             {
                 string mode = r[0];
@@ -1560,13 +1571,17 @@ namespace ClipVault
             {
                 if (it.Kind == ItemKind.Image)
                 {
-                    result = await Ocr.ReadAsync(store.FilePath(it, ".png"));
+                    string png = store.FilePath(it, ".png");
+                    result = mode == "claudeocr"
+                        ? await Task.Run(() => Claude.ExtractText(png, cts.Token))
+                        : await Ocr.ReadAsync(png);
                     if (result.Trim().Length == 0) error = "No text was found in this image.";
                 }
                 else
                 {
                     string text = store.GetText(it), instruction = Instruction(mode);
                     result = await Task.Run(() => Claude.Rewrite(text, instruction, cts.Token));
+                    if (result.Trim().Length == 0) error = "Claude returned no text.";
                 }
             }
             catch (OperationCanceledException) { }
@@ -1587,7 +1602,7 @@ namespace ClipVault
             }
             var added = store.AddText(result, null, null);
             if (!await clipboard.PutAsync(added, true)) { Log.Write("Smart " + mode + ": couldn't put the result on the clipboard"); return; }
-            await ReturnAndPaste(null, (it.Kind == ItemKind.Image ? "extracted text" : mode) + " after " + sw.ElapsedMilliseconds + " ms");
+            await ReturnAndPaste(null, (it.Kind == ItemKind.Image ? (mode == "claudeocr" ? "text extracted by Claude" : "extracted text") : mode) + " after " + sw.ElapsedMilliseconds + " ms");
         }
 
         // ---------- pasting ----------
