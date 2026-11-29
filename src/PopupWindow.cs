@@ -150,7 +150,7 @@ namespace ClipVault
         public string ThirdGlyph { get { return Item.Kind == ItemKind.Text ? "Aa" : Item.Kind == ItemKind.Image ? "\uE74E" : "\uE838"; } }
         public FontFamily ThirdFont { get { return (FontFamily)Application.Current.Resources[Item.Kind == ItemKind.Text ? "UiFont" : "IconFont"]; } }
         public double ThirdSize { get { return Item.Kind == ItemKind.Text ? 13 : 14; } }
-        public string ThirdTip { get { return Item.Kind == ItemKind.Text ? "Paste as plain text" : Item.Kind == ItemKind.Image ? "Save image as\u2026" : "Open file location"; } }
+        public string ThirdTip { get { return Item.Kind == ItemKind.Text ? "Paste as plain text (right-click for more)" :Item.Kind == ItemKind.Image ? "Save image as\u2026" : "Open file location"; } }
 
         // Smart button under the pin: fix grammar (text, right-click for more rewrites) / extract text (images). Not on links or files.
         bool IsSmartText { get { return Item.Kind == ItemKind.Text && LinkUrl == null; } }
@@ -1519,7 +1519,14 @@ namespace ClipVault
         void OnCardRightClick(object sender, MouseButtonEventArgs e)
         {
             var btn = ButtonOf(e.OriginalSource as DependencyObject);
-            if (btn == null || btn.Tag as string != "smart") return;
+            if (btn == null) return;
+            if (btn.Tag as string == "third")
+            {
+                var tvm = btn.DataContext as ItemVM;
+                if (tvm != null && tvm.Item.Kind == ItemKind.Text) { e.Handled = true; ShowPasteAsMenu(btn, tvm); }
+                return;
+            }
+            if (btn.Tag as string != "smart") return;
             var vm = btn.DataContext as ItemVM;
             if (vm == null || vm.Busy) return;
             e.Handled = true;
@@ -1600,9 +1607,38 @@ namespace ClipVault
                 Activate();
                 return;
             }
-            var added = store.AddText(result, null, null);
-            if (!await clipboard.PutAsync(added, true)) { Log.Write("Smart " + mode + ": couldn't put the result on the clipboard"); return; }
-            await ReturnAndPaste(null, (it.Kind == ItemKind.Image ? (mode == "claudeocr" ? "text extracted by Claude" : "extracted text") : mode) + " after " + sw.ElapsedMilliseconds + " ms");
+            await PasteNewText(result, (it.Kind == ItemKind.Image ? (mode == "claudeocr" ? "text extracted by Claude" : "extracted text") : mode) + " after " + sw.ElapsedMilliseconds + " ms");
+        }
+
+        /// <summary>Adds text to the history as a new card and pastes it as plain text.</summary>
+        async Task PasteNewText(string text, string what)
+        {
+            var added = store.AddText(text, null, null);
+            if (!await clipboard.PutAsync(added, true)) { Log.Write("Paste (" + what + "): couldn't put the text on the clipboard"); return; }
+            await ReturnAndPaste(null, what);
+        }
+
+        /// <summary>Right-click on Aa: offline "paste as..." conversions that apply to this text (one line, JSON, case, table...).</summary>
+        void ShowPasteAsMenu(Button anchor, ItemVM vm)
+        {
+            var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom };
+            string text = store.GetText(vm.Item);
+            foreach (var tool in TextTools.For(text))
+            {
+                var t = tool;
+                if (t.GroupStart) menu.Items.Add(new Separator());
+                var mi = new MenuItem { Header = t.Label, Tag = t.Glyph };
+                mi.Click += async delegate
+                {
+                    string result;
+                    try { result = t.Apply(text); }
+                    catch (Exception ex) { Log.Write(ex); return; }
+                    await PasteNewText(result, "paste as: " + t.Label);
+                };
+                menu.Items.Add(mi);
+            }
+            if (menu.Items.Count == 0) return;
+            menu.IsOpen = true;
         }
 
         // ---------- pasting ----------
