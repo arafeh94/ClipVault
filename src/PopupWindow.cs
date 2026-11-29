@@ -571,6 +571,7 @@ namespace ClipVault
             if (IsVisible) { HidePopup(); return; }
             target = foreground;
             shownAt = DateTime.UtcNow; // from here on, Windows pop-ups are reclaimed instead of closing us
+            list.Tag = null;           // no keyboard ring until arrow keys / Tab are used
             lostFocusTicks = 0;
             opening = true;
             Anchor where;
@@ -1771,6 +1772,13 @@ namespace ClipVault
 
         void OnKey(object sender, KeyEventArgs e)
         {
+            // Show the keyboard position ring once the keyboard is used to move around (see Popup.xaml).
+            switch (e.Key)
+            {
+                case Key.Up: case Key.Down: case Key.Tab: case Key.PageUp: case Key.PageDown: case Key.Home: case Key.End:
+                    list.Tag = "kb";
+                    break;
+            }
             if (page != Page.List)
             {
                 // On the settings page or an expanded item: Esc goes back to the list.

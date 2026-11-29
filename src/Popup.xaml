@@ -94,13 +94,16 @@
                                         <Trigger Property="IsMouseOver" Value="True">
                                             <Setter TargetName="Bd" Property="Background" Value="{DynamicResource CardHoverBrush}" />
                                         </Trigger>
-                                        <MultiTrigger>
-                                            <MultiTrigger.Conditions>
-                                                <Condition Property="IsSelected" Value="True" />
-                                                <Condition Property="IsKeyboardFocusWithin" Value="True" />
-                                            </MultiTrigger.Conditions>
+                                        <!-- Keyboard position ring: only after arrow keys / Tab were used (the list's Tag is "kb"),
+                                             so a freshly opened panel doesn't look like the top card is selected. -->
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource Self}}" Value="True" />
+                                                <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True" />
+                                                <Condition Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="kb" />
+                                            </MultiDataTrigger.Conditions>
                                             <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
-                                        </MultiTrigger>
+                                        </MultiDataTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>
