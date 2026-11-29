@@ -163,13 +163,16 @@ namespace ClipVault
 
         // Smart button under the pin: fix grammar (text, right-click for more rewrites) / extract text (images). Not on links or files.
         bool IsSmartText { get { return Item.Kind == ItemKind.Text && LinkUrl == null; } }
-        public Visibility SmartVis { get { return Vis(IsSmartText || Item.Kind == ItemKind.Image); } }
-        public string SmartGlyph { get { return Item.Kind == ItemKind.Image ? "\uF683" : "\uF87B"; } }
+        // Files: the button under the pin opens the file location (so the actions grid doesn't repeat it).
+        public Visibility SmartVis { get { return Vis(IsSmartText || Item.Kind == ItemKind.Image || Item.Kind == ItemKind.Files); } }
+        public string SmartGlyph { get { return Item.Kind == ItemKind.Files ? "\uE838" : Item.Kind == ItemKind.Image ? "\uF683" : "\uF87B"; } }
+        public Visibility ThirdVis { get { return Vis(Item.Kind != ItemKind.Files); } }
         public string SmartTip
         {
             get
             {
                 if (busy) return "Working\u2026 click to cancel";
+                if (Item.Kind == ItemKind.Files) return "Open file location";
                 return Item.Kind == ItemKind.Image ? "Extract text and paste (right-click: extract with Claude)" : "Fix grammar and paste (right-click for more)";
             }
         }
@@ -1605,7 +1608,7 @@ namespace ClipVault
             }
             if (btn.Tag as string != "smart") return;
             var vm = btn.DataContext as ItemVM;
-            if (vm == null || vm.Busy) return;
+            if (vm == null || vm.Busy || vm.Item.Kind == ItemKind.Files) return;
             e.Handled = true;
             var menu = new ContextMenu { PlacementTarget = btn, Placement = PlacementMode.Bottom };
             if (vm.Item.Kind == ItemKind.Image)
@@ -1642,6 +1645,7 @@ namespace ClipVault
         /// which also lands in the history. The popup stays open meanwhile; clicking again, Esc or closing the popup cancels.</summary>
         async void Smart(ItemVM vm, string mode)
         {
+            if (vm.Item.Kind == ItemKind.Files) { Third(vm); return; } // open file location
             if (vm.Busy) { CancelSmart(); return; } // second click = cancel
             CancelSmart();
             var cts = new CancellationTokenSource();
