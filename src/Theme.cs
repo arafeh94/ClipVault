@@ -200,7 +200,10 @@ namespace ClipVault
                 File.WriteAllText(file, prompt);
                 prompt = "The clipboard content is too long to paste here, so it was saved to this file: " + file;
             }
-            var psi = new ProcessStartInfo(exe, "--continue " + Native.QuoteArg(prompt))
+            // --continue fails with "No conversation found" in a folder Claude Code has never been used in,
+            // so the first item starts a new conversation and later ones continue it.
+            string args = (HasConversation(folder) ? "--continue " : "") + Native.QuoteArg(prompt);
+            var psi = new ProcessStartInfo(exe, args)
             {
                 UseShellExecute = false,
                 CreateNoWindow = false,
@@ -208,6 +211,23 @@ namespace ClipVault
             };
             using (Process.Start(psi)) { } // we don't wait on it; release the handle right away
             return null;
+        }
+
+        /// <summary>True when Claude Code has a saved conversation for <paramref name="folder"/>
+        /// (~/.claude/projects/&lt;folder with every non-alphanumeric char as '-'&gt;/*.jsonl).</summary>
+        static bool HasConversation(string folder)
+        {
+            try
+            {
+                string full = Path.GetFullPath(folder).TrimEnd('\\');
+                var sb = new StringBuilder(full.Length);
+                foreach (char c in full) sb.Append(c < 128 && char.IsLetterOrDigit(c) ? c : '-');
+                string config = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+                if (string.IsNullOrEmpty(config)) config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+                string dir = Path.Combine(config, "projects", sb.ToString());
+                return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.jsonl").Any();
+            }
+            catch { return true; } // can't tell: keep the old behavior
         }
 
         /// <summary>
