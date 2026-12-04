@@ -259,6 +259,7 @@ namespace ClipVault
         readonly RadioButton emojiTab;
         IntPtr hwnd, target;
         string currentTab = AllTab;
+        bool copiedSinceShown; // something new was copied: the next Win+V opens on All instead of the last tab
         bool emojiBuilt, emojiRendering, pasting;
 
         readonly SettingsPage settingsPage;
@@ -271,6 +272,7 @@ namespace ClipVault
         {
             this.store = store;
             this.clipboard = clipboard;
+            clipboard.Captured += delegate { copiedSinceShown = true; };
 
             Title = "ClipVault";
             Width = 360;
@@ -606,7 +608,8 @@ namespace ClipVault
             moveAfterCreate = null;
             search.Text = "";
             newTag.Visibility = Visibility.Collapsed;
-            if (currentTab == null) { currentTab = AllTab; }
+            if (currentTab == null || copiedSinceShown) { currentTab = AllTab; }
+            copiedSinceShown = false;
             BuildTabs();
             ShowEmoji(false);
             ShowSettings(false);
