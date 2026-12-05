@@ -67,6 +67,23 @@
         </Grid>
 
         <Grid x:Name="Body" Grid.Row="2" Margin="0,6,0,0">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <!-- Multi-select (Ctrl+click cards): count, Cancel, Paste all -->
+            <Grid x:Name="MultiBar" Grid.Row="1" Margin="0,4,0,12" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="MultiCount" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource Fg2Brush}" />
+                <Button x:Name="MultiCancel" Grid.Column="1" Style="{DynamicResource TextButton}" Content="Cancel" MinWidth="84"
+                        ToolTip="Clear the selection (Esc)" />
+                <Button x:Name="MultiPaste" Grid.Column="2" Style="{DynamicResource AccentButton}" Content="Paste" MinWidth="84" Margin="8,0,0,0"
+                        ToolTip="Paste all selected items, in the order you picked them (Enter)" />
+            </Grid>
             <!-- History -->
             <ListBox x:Name="List" Background="Transparent" Foreground="{DynamicResource FgBrush}" BorderThickness="0" Padding="0" Margin="-4,0,-10,0"
                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -104,6 +121,10 @@
                                             </MultiDataTrigger.Conditions>
                                             <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
                                         </MultiDataTrigger>
+                                        <!-- Picked in multi-select (Ctrl+click) -->
+                                        <DataTrigger Binding="{Binding Picked}" Value="True">
+                                            <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>
@@ -195,7 +216,46 @@
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Top" Margin="4,-4,0,0">
+                                    <Grid Grid.Column="1" VerticalAlignment="Top" Margin="4,-4,0,0">
+                                    <!-- Multi-select: a round check in place of the buttons (empty, or the accent with the pick order) -->
+                                    <Grid Width="32" Height="28" VerticalAlignment="Top" IsHitTestVisible="False">
+                                        <Grid.Style>
+                                            <Style TargetType="Grid">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Picking}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Grid.Style>
+                                        <Ellipse Width="20" Height="20" Stroke="{DynamicResource Fg2Brush}" StrokeThickness="1.5" />
+                                        <Ellipse Width="20" Height="20" Fill="{DynamicResource AccentFillBrush}">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Picked}" Value="True">
+                                                            <Setter Property="Visibility" Value="Visible" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="{Binding PickText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource OnAccentBrush}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <StackPanel>
+                                        <!-- Hidden (not collapsed) while picking, so the card keeps its height -->
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Picking}" Value="True">
+                                                        <Setter Property="Visibility" Value="Hidden" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
                                         <Button Tag="more" Style="{DynamicResource IconButton}" Content="&#xE712;" Width="32" Height="28" ToolTip="More" />
                                         <!-- One click pins, another click unpins -->
                                         <!-- Empty pin = not pinned. Pin filled with the accent color = pinned. -->
@@ -252,6 +312,7 @@
                                             </Grid>
                                         </Button>
                                     </StackPanel>
+                                    </Grid>
                                 </Grid>
 
                                 <!-- Actions revealed by the swipe -->

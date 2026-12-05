@@ -430,5 +430,23 @@ namespace ClipVault
                 finally { Win32Clipboard.CloseClipboard(); }
             }, WriteTimeoutMs, "write");
         }
+
+        /// <summary>Puts plain text on the clipboard without adding it to the history (multi-select paste).</summary>
+        public async Task<bool> PutTextAsync(string text)
+        {
+            IntPtr o = owner;
+            return await OnClipboardThread(() =>
+            {
+                if (!Win32Clipboard.Open(o)) return false;
+                try
+                {
+                    Win32Clipboard.EmptyClipboard();
+                    Win32Clipboard.SetBytes(FmtSelf, new byte[] { 1 });
+                    Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, text ?? "", Encoding.Unicode);
+                    return true;
+                }
+                finally { Win32Clipboard.CloseClipboard(); }
+            }, WriteTimeoutMs, "write");
+        }
     }
 }

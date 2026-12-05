@@ -98,6 +98,23 @@ namespace ClipVault
             set { if (actionsOpen != value) { actionsOpen = value; Notify("ActionsOpen", "ActionsOffset"); } }
         }
 
+        int pick;
+        bool picking;
+        /// <summary>Multi-select: 1-based position in the pick order, 0 when not picked.</summary>
+        public int Pick
+        {
+            get { return pick; }
+            set { if (pick != value) { pick = value; Notify("Pick", "Picked", "PickText"); } }
+        }
+        public bool Picked { get { return pick > 0; } }
+        public string PickText { get { return pick > 0 ? pick.ToString() : ""; } }
+        /// <summary>True while multi-select is on: the card shows a round check instead of its buttons.</summary>
+        public bool Picking
+        {
+            get { return picking; }
+            set { if (picking != value) { picking = value; Notify("Picking"); } }
+        }
+
         bool actionsShown;
         /// <summary>Whether the action buttons are laid out. Follows ActionsOpen, but on close only after the slide back has
         /// finished, so the buttons slide out with the card instead of vanishing first (PopupWindow drives it).</summary>
@@ -316,6 +333,8 @@ namespace ClipVault
             Find<Button>("DetailBack").Click += delegate { ShowPage(Page.List); };
             Find<Button>("DetailPaste").Click += delegate { if (detailItem != null) { SaveDetailEdits(); Paste(detailItem, false); } };
             Find<Button>("AddTag").Click += delegate { StartNewTag(); };
+            Find<Button>("MultiCancel").Click += delegate { ClearPicks(); };
+            Find<Button>("MultiPaste").Click += delegate { PastePicks(); };
             emojiTab.Checked += delegate { SelectTab(null); };
             var clearSearch = Find<Button>("ClearSearch");
             clearSearch.Click += delegate { search.Text = ""; search.Focus(); };
@@ -774,6 +793,7 @@ namespace ClipVault
             lostFocusTicks = 0;
             SaveDetailEdits(); // closing the panel while editing keeps the edits
             CancelSmart();     // a grammar fix / text extraction still running is dropped, never pasted later
+            ClearPicks();      // every open starts without a multi-selection
             focusWatch.Stop();
             StopOutsideClickWatch();
             hadFocus = false;
@@ -1182,8 +1202,10 @@ namespace ClipVault
                 if (vms.ContainsKey(it.Id)) continue;
                 var vm = new ItemVM(it, store);
                 vm.PropertyChanged += OnActionsToggled;
+                vm.Picking = picks.Count > 0;
                 vms[it.Id] = vm;
             }
+            if (picks.RemoveAll(p => !vms.ContainsKey(p.Item.Id)) > 0) UpdatePicks(); // a picked item was deleted
 
             if (currentFolder != null && store.FindFolder(currentFolder) == null) { currentFolder = null; UpdateChrome(); } // folder was deleted
 
@@ -1290,8 +1312,80 @@ namespace ClipVault
             if (folder != null) { OpenFolder(folder.Folder.Id); return; }
             var vm = VmOf(e.OriginalSource);
             if (vm == null) return;
+            // Ctrl+click starts multi-select; while it is on, a plain click picks / unpicks too.
+            if (picks.Count > 0 || (Keyboard.Modifiers & ModifierKeys.Control) != 0) { TogglePick(vm); return; }
             if (vm.ActionsOpen || view.OfType<ItemVM>().Any(v => v.ActionsOpen)) { CloseActions(null); return; }
             Paste(vm, false);
+        }
+
+        // ----- multi-select: Ctrl+click cards, then paste them all at once -----
+
+        readonly List<ItemVM> picks = new List<ItemVM>(); // in the order they were picked
+
+        void TogglePick(ItemVM vm)
+        {
+            if (picks.Count == 0) CloseActions(null);
+            if (!picks.Remove(vm)) picks.Add(vm);
+            UpdatePicks();
+        }
+
+        void ClearPicks()
+        {
+            if (picks.Count == 0) return;
+            picks.Clear();
+            UpdatePicks();
+        }
+
+        void UpdatePicks()
+        {
+            bool on = picks.Count > 0;
+            foreach (var vm in vms.Values) { vm.Pick = picks.IndexOf(vm) + 1; vm.Picking = on; }
+            Find<FrameworkElement>("MultiBar").Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            Find<TextBlock>("MultiCount").Text = picks.Count + " selected";
+        }
+
+        /// <summary>
+        /// Pastes the picked items in pick order. All text: one paste, one item per line. All files: one file list.
+        /// Mixed: one paste per item (text items end with a line break), waiting between them so the app reads each one
+        /// before the clipboard changes.
+        /// </summary>
+        async void PastePicks()
+        {
+            var items = picks.Select(p => p.Item).ToList();
+            if (items.Count == 0) return;
+            ClearPicks();
+            string info = "multi-select, " + items.Count + " items";
+            if (items.All(i => i.Kind == ItemKind.Text))
+            {
+                string text = string.Join("\r\n", items.Select(i => store.GetText(i) ?? ""));
+                if (!await clipboard.PutTextAsync(text)) { Log.Write("Paste (" + info + "): couldn't put the text on the clipboard"); return; }
+                await ReturnAndPaste(null, info + " as one text");
+                return;
+            }
+            if (items.All(i => i.Kind == ItemKind.Files))
+            {
+                var files = items.SelectMany(i => i.Files ?? new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (!await clipboard.PutAsync(new ClipItem { Kind = ItemKind.Files, Files = files }, false)) { Log.Write("Paste (" + info + "): couldn't put the files on the clipboard"); return; }
+                await ReturnAndPaste(null, info + " as one file list");
+                return;
+            }
+            IntPtr t = target;
+            for (int n = 0; n < items.Count; n++)
+            {
+                var item = items[n];
+                if (n > 0)
+                {
+                    // Apps read the clipboard when they handle Ctrl+V; a big picture takes longer.
+                    await Task.Delay(items[n - 1].Kind == ItemKind.Image ? 700 : 300);
+                    if (t != IntPtr.Zero && Native.GetForegroundWindow() != t) { Log.Write("Paste (" + info + "): stopped after " + n + ", focus moved to " + ForegroundName()); return; }
+                }
+                bool ok = item.Kind == ItemKind.Text
+                    ? await clipboard.PutTextAsync((store.GetText(item) ?? "") + (n < items.Count - 1 ? "\r\n" : ""))
+                    : await clipboard.PutAsync(item, false);
+                if (!ok) { Log.Write("Paste (" + info + "): couldn't put item " + (n + 1) + " (" + item.Kind + ") on the clipboard"); return; }
+                if (n == 0) { if (!await ReturnAndPaste(null, info + ", one by one")) return; }
+                else Native.SendCtrlV();
+            }
         }
 
         void OnCardButton(object sender, RoutedEventArgs e)
@@ -1736,7 +1830,8 @@ namespace ClipVault
             if (sw.ElapsedMilliseconds > 500) Log.Write("Slow paste (" + vm.Item.Kind + "): clipboard " + putMs + " ms, total " + sw.ElapsedMilliseconds + " ms");
         }
 
-        async Task ReturnAndPaste(string typeText, string logInfo)
+        /// <summary>Gives focus back to the target app and pastes there. False when that app didn't take focus back.</summary>
+        async Task<bool> ReturnAndPaste(string typeText, string logInfo)
         {
             IntPtr t = target;
             pasting = true;
@@ -1760,12 +1855,13 @@ namespace ClipVault
             bool back = t == IntPtr.Zero || Native.GetForegroundWindow() == t;
             if (logInfo != null)
                 Log.Write("Paste: " + logInfo + "; previous window " + (back ? "took focus after " + sw.ElapsedMilliseconds + " ms" : "did NOT take focus back (" + ForegroundName() + ")"));
-            if (!back) return; // pasting now would land in whatever window took the focus instead
+            if (!back) return false; // pasting now would land in whatever window took the focus instead
             // A throwaway key first: it is lost if the app is still starting up, and proves it takes keys again
             // before the real one goes in.
             Native.TapDummyKey();
             await Task.Delay(40);
             if (typeText != null) Native.TypeText(typeText); else Native.SendCtrlV();
+            return true;
         }
 
         // ---------- keyboard ----------
@@ -1802,7 +1898,8 @@ namespace ClipVault
             switch (e.Key)
             {
                 case Key.Escape:
-                    if (view.OfType<ItemVM>().Any(v => v.ActionsOpen)) CloseActions(null);
+                    if (picks.Count > 0) ClearPicks();
+                    else if (view.OfType<ItemVM>().Any(v => v.ActionsOpen)) CloseActions(null);
                     else if (currentFolder != null) GoUp();
                     else HidePopup();
                     e.Handled = true;
@@ -1815,6 +1912,7 @@ namespace ClipVault
                     break;
                 case Key.Enter:
                     if (emoji) { var first = FirstVisibleEmoji(); if (first != null) InsertEmoji(first); e.Handled = true; break; }
+                    if (picks.Count > 0) { PastePicks(); e.Handled = true; break; }
                     var selFolder = list.SelectedItem as FolderVM;
                     if (selFolder != null) { OpenFolder(selFolder.Folder.Id); e.Handled = true; break; }
                     var vm = list.SelectedItem as ItemVM ?? view.OfType<ItemVM>().FirstOrDefault();
@@ -1832,6 +1930,14 @@ namespace ClipVault
                     break;
                 case Key.Back:
                     if (currentFolder != null && !inSearch) { GoUp(); e.Handled = true; }
+                    break;
+                case Key.Space:
+                    // Ctrl+Space picks / unpicks the selected card; once picking, Space alone does too.
+                    if (!inSearch && !emoji && list.SelectedItem is ItemVM && (picks.Count > 0 || (Keyboard.Modifiers & ModifierKeys.Control) != 0))
+                    {
+                        TogglePick((ItemVM)list.SelectedItem);
+                        e.Handled = true;
+                    }
                     break;
                 case Key.Apps:
                     if (list.SelectedItem is ItemVM) { var s = (ItemVM)list.SelectedItem; CloseActions(s); s.ActionsOpen = !s.ActionsOpen; e.Handled = true; }
