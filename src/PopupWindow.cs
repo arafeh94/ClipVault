@@ -1350,7 +1350,7 @@ namespace ClipVault
         /// <summary>
         /// Pastes the picked items in pick order. All text: one paste, one item per line. All files: one file list.
         /// Mixed: one paste per item (text items end with a line break), waiting between them so the app reads each one
-        /// before the clipboard changes.
+        /// before the clipboard changes. For a picture the wait ends as soon as the app takes it off the clipboard.
         /// </summary>
         async void PastePicks()
         {
@@ -1373,22 +1373,39 @@ namespace ClipVault
                 return;
             }
             IntPtr t = target;
+            var sw = Stopwatch.StartNew();
+            int signalled = 0, timedOut = 0;
+            // Quiet: Windows clipboard history and other clipboard tools leave these alone, so the first app to take
+            // a picture off the clipboard is the one being pasted into.
+            Func<int, Task<ClipboardService.Prepared>> prepare = i => items[i].Kind == ItemKind.Text
+                ? Task.FromResult(clipboard.PrepareText((store.GetText(items[i]) ?? "") + (i < items.Count - 1 ? "\r\n" : ""), true))
+                : clipboard.PrepareAsync(items[i], false, true);
+            var current = await prepare(0);
             for (int n = 0; n < items.Count; n++)
             {
-                var item = items[n];
-                if (n > 0)
-                {
-                    // Apps read the clipboard when they handle Ctrl+V; a big picture takes longer.
-                    await Task.Delay(items[n - 1].Kind == ItemKind.Image ? 700 : 300);
-                    if (t != IntPtr.Zero && Native.GetForegroundWindow() != t) { Log.Write("Paste (" + info + "): stopped after " + n + ", focus moved to " + ForegroundName()); return; }
-                }
-                bool ok = item.Kind == ItemKind.Text
-                    ? await clipboard.PutTextAsync((store.GetText(item) ?? "") + (n < items.Count - 1 ? "\r\n" : ""))
-                    : await clipboard.PutAsync(item, false);
-                if (!ok) { Log.Write("Paste (" + info + "): couldn't put item " + (n + 1) + " (" + item.Kind + ") on the clipboard"); return; }
+                if (current == null || !await clipboard.PutAsync(current)) { Log.Write("Paste (" + info + "): couldn't put item " + (n + 1) + " (" + items[n].Kind + ") on the clipboard"); return; }
+                // Read the next item from disk while this one is pasted.
+                var upcoming = n + 1 < items.Count ? prepare(n + 1) : null;
                 if (n == 0) { if (!await ReturnAndPaste(null, info + ", one by one")) return; }
                 else Native.SendCtrlV();
+                if (upcoming == null) break;
+
+                // Apps read the clipboard when they handle Ctrl+V. A picture says when it was taken; anything else
+                // (text, or a picture the app took as its file path) gets a fixed wait.
+                if (current.IsPicture)
+                {
+                    if (await Task.WhenAny(current.Read, Task.Delay(700)) == current.Read)
+                    {
+                        signalled++;
+                        await clipboard.SettleAsync(current); // let the app finish reading (other formats) and close the clipboard
+                    }
+                    else timedOut++;
+                }
+                else await Task.Delay(300);
+                current = await upcoming;
+                if (t != IntPtr.Zero && Native.GetForegroundWindow() != t) { Log.Write("Paste (" + info + "): stopped after " + (n + 1) + ", focus moved to " + ForegroundName()); return; }
             }
+            Log.Write("Paste (" + info + "): done in " + sw.ElapsedMilliseconds + " ms; pictures taken by the app " + signalled + ", waited out " + timedOut);
         }
 
         void OnCardButton(object sender, RoutedEventArgs e)

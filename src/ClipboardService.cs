@@ -30,11 +30,15 @@ namespace ClipVault
         public void Stop() { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
     }
 
-    /// <summary>The plain Win32 clipboard functions (no OLE): immediate data, no delayed rendering, no COM calls.</summary>
+    /// <summary>The plain Win32 clipboard functions (no OLE, no COM calls). Pictures are delay-rendered (see ClipboardService).</summary>
     static class Win32Clipboard
     {
         public const uint CF_DIB = 8, CF_UNICODETEXT = 13, CF_HDROP = 15;
+        public const int WM_RENDERFORMAT = 0x0305, WM_RENDERALLFORMATS = 0x0306, WM_DESTROYCLIPBOARD = 0x0307;
         const uint GMEM_MOVEABLE = 0x0002;
+
+        [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+        [DllImport("user32.dll")] public static extern IntPtr GetOpenClipboardWindow();
 
         [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
@@ -120,6 +124,9 @@ namespace ClipVault
 
         public static bool SetString(uint format, string s, Encoding enc) { return SetBytes(format, enc.GetBytes(s + "\0")); }
 
+        /// <summary>Promises a format without its data: Windows asks the owner window for it (WM_RENDERFORMAT) only when an app reads it.</summary>
+        public static void SetDelayed(uint format) { SetClipboardData(format, IntPtr.Zero); }
+
         /// <summary>CF_HDROP: a DROPFILES header followed by zero-separated wide paths and a final zero.</summary>
         public static bool SetFiles(string[] files)
         {
@@ -147,8 +154,12 @@ namespace ClipVault
     /// <remarks>
     /// Reading the clipboard can mean waiting for the app that copied the data, so reads/writes run on a separate
     /// thread with a time limit and the panel can never freeze. The clipboard's owner is always ClipVault's
-    /// listener window on the UI thread (never the worker), and all data is placed immediately, so a slow or
-    /// abandoned worker can never block later copies and pastes.
+    /// listener window on the UI thread (never the worker), and data is placed immediately, so a slow or
+    /// abandoned worker can never block later copies and pastes. The one exception is a pasted picture: its PNG and
+    /// bitmap are only promised (delayed rendering) and the listener window hands them over when an app reads them.
+    /// The paste no longer waits for the costly bitmap (it is built in the background and copied onto the clipboard
+    /// only for the old apps that ask for it), and ClipVault learns when the picture was taken (multi-select paste
+    /// waits for that instead of a fixed time).
     /// </remarks>
     public class ClipboardService
     {
@@ -168,6 +179,35 @@ namespace ClipVault
         HwndSource source;
         IntPtr owner; // the listener window (UI thread): owns what ClipVault puts on the clipboard
         StaWorker worker = new StaWorker("ClipVault clipboard");
+        static readonly uint ownPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
+        /// <summary>The picture ClipVault last put on the clipboard and has not handed over in full yet.</summary>
+        sealed class DelayedPicture
+        {
+            public byte[] Png;
+            public Task<byte[]> Dib; // built in the background as soon as the picture is put, never on the UI thread
+            public bool PngDone, DibDone;
+            public Prepared Owner;
+        }
+        const int DibWaitMs = 3000; // longest an app asking for the bitmap waits for it to be built
+        // Set by the clipboard thread while it holds the clipboard; used and cleared by the listener window (UI thread).
+        volatile DelayedPicture delayed;
+
+        /// <summary>An item read from disk and ready to go on the clipboard (PrepareAsync, then PutAsync).</summary>
+        public sealed class Prepared
+        {
+            internal ItemKind Kind;
+            internal string Text, Html, Rtf, Path;
+            internal byte[] Png;
+            internal string[] Files;
+            internal bool Quiet;
+            internal readonly TaskCompletionSource<bool> ReadSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal int LastReadTick; // Environment.TickCount of the latest read by another app (UI thread only)
+            /// <summary>True when the PNG and bitmap go on the clipboard (not a picture pasted as its file path).</summary>
+            public bool IsPicture { get { return Png != null; } }
+            /// <summary>Completes when another app takes the picture (PNG or bitmap) off the clipboard.</summary>
+            public Task Read { get { return ReadSource.Task; } }
+        }
 
         public bool Paused;
         public event Action<ClipItem> Captured;
@@ -200,7 +240,69 @@ namespace ClipVault
         IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
             if (msg == Native.WM_CLIPBOARDUPDATE && !Paused) { debounce.Stop(); debounce.Start(); }
+            else if (msg == Win32Clipboard.WM_RENDERFORMAT)
+            {
+                // An app is reading a picture ClipVault only promised; it waits until this returns. The clipboard
+                // is already open (by that app), so the data is just set.
+                handled = true;
+                var p = delayed;
+                if (p != null && Render(p, (uint)w.ToInt64()))
+                {
+                    IntPtr reader = Win32Clipboard.GetOpenClipboardWindow();
+                    uint pid = 0;
+                    if (reader != IntPtr.Zero) Native.GetWindowThreadProcessId(reader, out pid);
+                    if (pid != ownPid) { p.Owner.LastReadTick = Environment.TickCount; p.Owner.ReadSource.TrySetResult(true); }
+                }
+            }
+            else if (msg == Win32Clipboard.WM_RENDERALLFORMATS)
+            {
+                // ClipVault is closing while it still owns a promised picture: hand over the rest so it stays pasteable.
+                handled = true;
+                var p = delayed;
+                if (p != null && Win32Clipboard.Open(hwnd))
+                {
+                    try
+                    {
+                        if (Win32Clipboard.GetClipboardOwner() == hwnd) { Render(p, FmtPng); Render(p, Win32Clipboard.CF_DIB); }
+                    }
+                    finally { Win32Clipboard.CloseClipboard(); }
+                }
+            }
+            else if (msg == Win32Clipboard.WM_DESTROYCLIPBOARD)
+            {
+                delayed = null; // the clipboard was emptied (by another app, or by ClipVault's next paste)
+            }
             return IntPtr.Zero;
+        }
+
+        /// <summary>Sets one promised picture format. True when the data went on the clipboard.</summary>
+        static bool Render(DelayedPicture p, uint format)
+        {
+            try
+            {
+                if (format == FmtPng)
+                {
+                    if (p.PngDone) return true;
+                    p.PngDone = Win32Clipboard.SetBytes(FmtPng, p.Png);
+                    return p.PngDone;
+                }
+                if (format == Win32Clipboard.CF_DIB)
+                {
+                    if (p.DibDone) return true;
+                    var dibTask = p.Dib;
+                    if (dibTask == null) return false;
+                    // Usually built already; otherwise wait for it, with a limit (the asking app is waiting too).
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    if (!dibTask.Wait(DibWaitMs)) { Log.Write("Paste: an app asked for the picture as a bitmap, but building it took over " + DibWaitMs + " ms"); return false; }
+                    if (sw.ElapsedMilliseconds > 300) Log.Write("Paste: an app asked for the picture as a bitmap and waited " + sw.ElapsedMilliseconds + " ms for it");
+                    p.DibDone = dibTask.Result != null && Win32Clipboard.SetBytes(Win32Clipboard.CF_DIB, dibTask.Result);
+                    p.Dib = null; // the clipboard has its own copy now
+                    if (!p.DibDone) Log.Write("Paste: the picture's bitmap did not make it onto the clipboard");
+                    return p.DibDone;
+                }
+            }
+            catch (Exception ex) { Log.Write(ex); }
+            return false;
         }
 
         /// <summary>Runs f on the clipboard thread. Gives up after the time limit (returns default) and replaces a stuck thread.</summary>
@@ -366,64 +468,145 @@ namespace ClipVault
         /// <summary>Puts an item on the clipboard. Never blocks the UI thread; gives up (false) if the clipboard stays busy.</summary>
         public async Task<bool> PutAsync(ClipItem item, bool plainText)
         {
-            // Gather everything from disk here; the clipboard thread only converts and sets it.
-            ItemKind kind = item.Kind;
-            string text = null, html = null, rtf = null, path = null;
-            byte[] png = null;
-            string[] files = item.Files;
-            switch (kind)
+            var p = await PrepareAsync(item, plainText, false);
+            return p != null && await PutAsync(p);
+        }
+
+        /// <summary>
+        /// Reads what an item needs from disk (a picture's PNG off the UI thread). Null when the picture file is gone.
+        /// quiet: also ask clipboard history and other clipboard tools not to record it (multi-select paste).
+        /// </summary>
+        public async Task<Prepared> PrepareAsync(ClipItem item, bool plainText, bool quiet)
+        {
+            var p = new Prepared { Kind = item.Kind, Files = item.Files, Quiet = quiet };
+            switch (item.Kind)
             {
                 case ItemKind.Text:
-                    text = store.GetText(item);
+                    p.Text = store.GetText(item);
                     if (!plainText)
                     {
-                        if (item.HasHtml) html = store.GetExtra(item, ".html");
-                        if (item.HasRtf) rtf = store.GetExtra(item, ".rtf");
+                        if (item.HasHtml) p.Html = store.GetExtra(item, ".html");
+                        if (item.HasRtf) p.Rtf = store.GetExtra(item, ".rtf");
                     }
                     break;
                 case ItemKind.Image:
-                    path = store.FilePath(item, ".png");
-                    if (!File.Exists(path)) return false;
-                    if (!plainText) png = File.ReadAllBytes(path);
+                    string path = store.FilePath(item, ".png");
+                    p.Path = path;
+                    if (!plainText) p.Png = await Task.Run(() => ReadPicture(path));
+                    else if (!File.Exists(path)) return null;
+                    if (!plainText && p.Png == null) return null;
                     break;
             }
+            return p;
+        }
+
+        /// <summary>
+        /// A picture's PNG, or null when it can't be pasted: the picture is only promised on the clipboard, so a bad
+        /// file must be caught here, before Ctrl+V is sent, not when an app asks for it.
+        /// </summary>
+        static byte[] ReadPicture(string path)
+        {
+            try
+            {
+                if (!File.Exists(path)) return null;
+                var png = File.ReadAllBytes(path);
+                int w, h;
+                using (var ms = new MemoryStream(png))
+                {
+                    var frame = BitmapDecoder.Create(ms, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
+                    w = frame.PixelWidth; h = frame.PixelHeight;
+                }
+                // The bitmap for old apps is one array of w * h * 4 bytes, which .NET caps below 2 GB.
+                if (w <= 0 || h <= 0 || 40L + 4L * w * h > int.MaxValue - 64)
+                {
+                    Log.Write("Paste: the picture is too big to put on the clipboard (" + w + " x " + h + ")");
+                    return null;
+                }
+                return png;
+            }
+            catch (Exception ex) { Log.Write("Paste: couldn't read the picture " + path + ": " + ex.Message); return null; }
+        }
+
+        /// <summary>
+        /// After an app took a picture: waits until it has stopped reading (apps that use OLE open the clipboard once
+        /// per format) and closed the clipboard, so the next item doesn't replace the picture halfway through.
+        /// </summary>
+        public async Task SettleAsync(Prepared p)
+        {
+            const int QuietMs = 250, MaxMs = 1500;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < MaxMs)
+            {
+                bool quiet = unchecked(Environment.TickCount - p.LastReadTick) >= QuietMs;
+                IntPtr open = Win32Clipboard.GetOpenClipboardWindow();
+                if (quiet && (open == IntPtr.Zero || open == owner)) return;
+                await Task.Delay(20);
+            }
+        }
+
+        /// <summary>Plain text, ready for PutAsync (multi-select paste).</summary>
+        public Prepared PrepareText(string text, bool quiet) { return new Prepared { Kind = ItemKind.Text, Text = text, Quiet = quiet }; }
+
+        /// <summary>Puts a prepared item on the clipboard. Never blocks the UI thread; gives up (false) if the clipboard stays busy.</summary>
+        public async Task<bool> PutAsync(Prepared p)
+        {
             IntPtr o = owner;
+            DelayedPicture picture = null;
+            if (p.Png != null)
+            {
+                byte[] png = p.Png;
+                // Built off the UI thread right away, so an old app asking for the bitmap rarely has to wait.
+                // Nothing waits for it before the paste: apps that read the PNG never use it.
+                var dib = Task.Run(() =>
+                {
+                    try { return PngToDib(png); }
+                    catch (Exception ex) { Log.Write("Paste: couldn't build the picture's bitmap: " + ex.Message); return null; }
+                });
+                picture = new DelayedPicture { Png = png, Dib = dib, Owner = p };
+            }
             return await OnClipboardThread(() =>
             {
-                byte[] dib = png != null ? PngToDib(png) : null; // convert before opening the clipboard, to hold it briefly
                 if (!Win32Clipboard.Open(o)) return false;
                 try
                 {
-                    Win32Clipboard.EmptyClipboard(); // ClipVault's listener window becomes the owner
+                    // ClipVault's listener window becomes the owner. If it owned a promised picture before, this
+                    // sends it WM_DESTROYCLIPBOARD (and waits for it), which forgets that picture.
+                    Win32Clipboard.EmptyClipboard();
                     Win32Clipboard.SetBytes(FmtSelf, new byte[] { 1 });
-                    switch (kind)
+                    if (p.Quiet)
+                    {
+                        Win32Clipboard.SetBytes(FmtCanInclude, BitConverter.GetBytes(0));
+                        Win32Clipboard.SetBytes(FmtExclude, new byte[] { 0 });
+                    }
+                    switch (p.Kind)
                     {
                         case ItemKind.Text:
-                            Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, text ?? "", Encoding.Unicode);
-                            if (html != null) Win32Clipboard.SetString(FmtHtml, html, Encoding.UTF8);
-                            if (rtf != null) Win32Clipboard.SetString(FmtRtf, rtf, Encoding.Default);
+                            Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, p.Text ?? "", Encoding.Unicode);
+                            if (p.Html != null) Win32Clipboard.SetString(FmtHtml, p.Html, Encoding.UTF8);
+                            if (p.Rtf != null) Win32Clipboard.SetString(FmtRtf, p.Rtf, Encoding.Default);
                             break;
                         case ItemKind.Image:
                             // The file path goes along as text: apps that can't take a picture
                             // (Notepad, terminals, plain text boxes) paste the image's location instead.
-                            Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, path, Encoding.Unicode);
-                            if (png != null)
+                            Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, p.Path, Encoding.Unicode);
+                            if (picture != null)
                             {
-                                Win32Clipboard.SetBytes(FmtPng, png);
-                                Win32Clipboard.SetBytes(Win32Clipboard.CF_DIB, dib);
+                                // Promised only: the listener window sets the PNG, or builds the bitmap, when an app reads it.
+                                delayed = picture;
+                                Win32Clipboard.SetDelayed(FmtPng);
+                                Win32Clipboard.SetDelayed(Win32Clipboard.CF_DIB);
+                                // The data itself was checked in ReadPicture; this checks the promise was taken.
+                                if (!Win32Clipboard.Has(FmtPng) || !Win32Clipboard.Has(Win32Clipboard.CF_DIB))
+                                {
+                                    Log.Write("Paste: the picture did not make it onto the clipboard");
+                                    return false;
+                                }
                             }
                             break;
                         case ItemKind.Files:
-                            Win32Clipboard.SetFiles(files);
+                            Win32Clipboard.SetFiles(p.Files);
                             Win32Clipboard.SetBytes(FmtDropEffect, BitConverter.GetBytes(1)); // copy, not move
                             break;
-                    }
-                    // Setting a format can fail (out of memory for a big DIB, clipboard torn down underneath us).
-                    // Reporting success then would send a paste with nothing to paste.
-                    if (kind == ItemKind.Image && png != null && !Win32Clipboard.Has(Win32Clipboard.CF_DIB))
-                    {
-                        Log.Write("Paste: the picture did not make it onto the clipboard");
-                        return false;
                     }
                     return true;
                 }
@@ -431,22 +614,7 @@ namespace ClipVault
             }, WriteTimeoutMs, "write");
         }
 
-        /// <summary>Puts plain text on the clipboard without adding it to the history (multi-select paste).</summary>
-        public async Task<bool> PutTextAsync(string text)
-        {
-            IntPtr o = owner;
-            return await OnClipboardThread(() =>
-            {
-                if (!Win32Clipboard.Open(o)) return false;
-                try
-                {
-                    Win32Clipboard.EmptyClipboard();
-                    Win32Clipboard.SetBytes(FmtSelf, new byte[] { 1 });
-                    Win32Clipboard.SetString(Win32Clipboard.CF_UNICODETEXT, text ?? "", Encoding.Unicode);
-                    return true;
-                }
-                finally { Win32Clipboard.CloseClipboard(); }
-            }, WriteTimeoutMs, "write");
-        }
+        /// <summary>Puts plain text on the clipboard without adding it to any history (multi-select paste).</summary>
+        public Task<bool> PutTextAsync(string text) { return PutAsync(PrepareText(text, true)); }
     }
 }

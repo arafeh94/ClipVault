@@ -81,7 +81,10 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
   the PC through it. All clipboard reads/writes go through `ClipboardService`'s clipboard thread with a time
   limit (`OnClipboardThread`), because reading the clipboard can block on whichever app copied the data.
   Clipboard access uses the plain Win32 functions (`Win32Clipboard`), not WPF/OLE: data is placed immediately and
-  the owner is the listener window on the UI thread, so a slow worker can never block later copies/pastes.
+  the owner is the listener window on the UI thread, so a slow worker can never block later copies/pastes. The
+  exception is a pasted picture: its PNG and bitmap are delay-rendered by the listener window (`WM_RENDERFORMAT`),
+  so the paste doesn't wait for the bitmap (built in the background, handed over only to apps that ask for it), and
+  multi-select paste knows when each picture was taken.
   Never call `System.Windows.Clipboard` (OLE) anywhere.
 - After changing anything, rebuild and re-run `install.ps1` so the installed copy is updated.
 
