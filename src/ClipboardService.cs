@@ -39,6 +39,33 @@ namespace ClipVault
 
         [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
         [DllImport("user32.dll")] public static extern IntPtr GetOpenClipboardWindow();
+        [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeoutMs, out IntPtr result);
+
+        /// <summary>
+        /// Whether a window's thread answers a do-nothing message within the time limit. A gone window counts as
+        /// responding (there is nobody left to wait for).
+        /// </summary>
+        public static bool Responds(IntPtr hwnd, int timeoutMs)
+        {
+            if (!IsWindow(hwnd)) return true;
+            IntPtr result;
+            const uint WM_NULL = 0, SMTO_ABORTIFHUNG = 0x0002;
+            return SendMessageTimeout(hwnd, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, (uint)timeoutMs, out result) != IntPtr.Zero;
+        }
+
+        /// <summary>The process name behind a window, for the log.</summary>
+        public static string ProcessName(IntPtr hwnd)
+        {
+            try
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(hwnd, out pid);
+                return pid == 0 ? "an unknown app" : System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+            }
+            catch { return "an app that has closed"; }
+        }
 
         [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool CloseClipboard();
@@ -332,7 +359,9 @@ namespace ClipVault
             try
             {
                 IntPtr o = owner;
-                var snap = await OnClipboardThread(() => ReadSnapshot(o), ReadTimeoutMs, "read");
+                var copier = await WaitForCopierAsync(Win32Clipboard.GetClipboardSequenceNumber());
+                if (copier == null) return;
+                var snap = await OnClipboardThread(() => ReadSnapshot(o), ReadTimeoutMs, "read (copied by " + copier + ")");
                 if (snap == null) return;
                 ClipItem added = null;
                 if (snap.Files != null) added = store.AddFiles(snap.Files);
@@ -341,6 +370,37 @@ namespace ClipVault
                 if (added != null && Captured != null) Captured(added);
             }
             catch (Exception ex) { Log.Write(ex); }
+        }
+
+        static readonly int[] CopierRetryMs = { 250, 500, 1000 };
+
+        /// <summary>
+        /// Many apps (all WPF and WinForms apps, through OLE) only promise what they copy and hand it over when it is
+        /// read. If that app is busy, reading blocks with the clipboard open, and every paste waits behind it. So the
+        /// clipboard is only read once the app that copied answers; while it doesn't, this tries again a few times
+        /// (about 3.5 s in all) and then skips saving that copy. Returns the copying app's name, or null to skip
+        /// (also when a newer copy came, which its own capture handles).
+        /// </summary>
+        async Task<string> WaitForCopierAsync(uint seq)
+        {
+            IntPtr copier = Win32Clipboard.GetClipboardOwner();
+            if (copier == owner) return "ClipVault";
+            if (copier == IntPtr.Zero) return "an app without a clipboard window"; // its data is already on the clipboard
+            string name = Win32Clipboard.ProcessName(copier);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int attempt = 0; ; attempt++)
+            {
+                if (await Task.Run(() => Win32Clipboard.Responds(copier, 250)))
+                {
+                    if (attempt > 0) Log.Write("Saving a copy: " + name + " (the app that copied it) was busy for " + sw.ElapsedMilliseconds + " ms; saved it once it answered");
+                    return name;
+                }
+                if (attempt == CopierRetryMs.Length) break;
+                await Task.Delay(CopierRetryMs[attempt]);
+                if (Win32Clipboard.GetClipboardSequenceNumber() != seq) return null;
+            }
+            Log.Write("Skipped saving a copy: " + name + " (the app that copied it) didn't answer for " + sw.ElapsedMilliseconds + " ms. Reading it would have made pastes wait for that app.");
+            return null;
         }
 
         /// <summary>Runs on the clipboard thread. Only copies bytes out; decoding happens after the clipboard is closed.</summary>

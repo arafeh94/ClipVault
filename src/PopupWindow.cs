@@ -1348,10 +1348,47 @@ namespace ClipVault
         }
 
         /// <summary>
-        /// Pastes the picked items in pick order. All text: one paste, one item per line. All files: one file list.
-        /// Mixed: one paste per item (text items end with a line break), waiting between them so the app reads each one
-        /// before the clipboard changes. For a picture the wait ends as soon as the app takes it off the clipboard.
+        /// Pastes the picked items in pick order. All text: one paste, one item per line. Pictures and files: one file
+        /// list (the clipboard holds only one picture, but any number of files). Mixed with text: one paste per item
+        /// (text items end with a line break), waiting between them so the app reads each one before the clipboard
+        /// changes. For a picture the wait ends as soon as the app takes it off the clipboard.
         /// </summary>
+        /// <summary>
+        /// The files to paste for picked pictures and files, in pick order. Pictures go as copies named "Image 1.png",
+        /// "Image 2.png"... in a new folder under %TEMP%\ClipVault\Paste, so apps that attach them show readable names
+        /// instead of ClipVault's ids. Folders from pastes over a day old are removed. Runs off the UI thread.
+        /// </summary>
+        static string[] PasteFileList(List<ClipItem> items, Store store)
+        {
+            string root = Path.Combine(Path.GetTempPath(), "ClipVault", "Paste");
+            try
+            {
+                if (Directory.Exists(root))
+                    foreach (var old in new DirectoryInfo(root).GetDirectories())
+                        if (old.CreationTime < DateTime.Now.AddDays(-1)) { try { old.Delete(true); } catch { } }
+            }
+            catch (Exception ex) { Log.Write(ex); }
+
+            var list = new List<string>();
+            string dir = null;
+            int n = 0;
+            foreach (var item in items)
+            {
+                if (item.Kind != ItemKind.Image) { if (item.Files != null) list.AddRange(item.Files); continue; }
+                string src = store.FilePath(item, ".png");
+                if (!File.Exists(src)) { Log.Write("Paste (multi-select): a picture's file is missing, left it out"); continue; }
+                try
+                {
+                    if (dir == null) { dir = Path.Combine(root, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")); Directory.CreateDirectory(dir); }
+                    string dst = Path.Combine(dir, "Image " + (++n) + ".png");
+                    File.Copy(src, dst);
+                    list.Add(dst);
+                }
+                catch (Exception ex) { Log.Write(ex); list.Add(src); } // the original still pastes, just with its id as the name
+            }
+            return list.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+
         async void PastePicks()
         {
             var items = picks.Select(p => p.Item).ToList();
@@ -1365,11 +1402,13 @@ namespace ClipVault
                 await ReturnAndPaste(null, info + " as one text");
                 return;
             }
-            if (items.All(i => i.Kind == ItemKind.Files))
+            if (items.All(i => i.Kind == ItemKind.Files || i.Kind == ItemKind.Image))
             {
-                var files = items.SelectMany(i => i.Files ?? new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var history = store;
+                var files = await Task.Run(() => PasteFileList(items, history));
+                if (files.Length == 0) { Log.Write("Paste (" + info + "): none of the files or pictures exist any more"); return; }
                 if (!await clipboard.PutAsync(new ClipItem { Kind = ItemKind.Files, Files = files }, false)) { Log.Write("Paste (" + info + "): couldn't put the files on the clipboard"); return; }
-                await ReturnAndPaste(null, info + " as one file list");
+                await ReturnAndPaste(null, info + " as one file list of " + files.Length);
                 return;
             }
             IntPtr t = target;
