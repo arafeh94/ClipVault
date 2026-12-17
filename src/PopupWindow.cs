@@ -1348,12 +1348,6 @@ namespace ClipVault
         }
 
         /// <summary>
-        /// Pastes the picked items in pick order. All text: one paste, one item per line. Pictures and files: one file
-        /// list (the clipboard holds only one picture, but any number of files). Mixed with text: one paste per item
-        /// (text items end with a line break), waiting between them so the app reads each one before the clipboard
-        /// changes. For a picture the wait ends as soon as the app takes it off the clipboard.
-        /// </summary>
-        /// <summary>
         /// The files to paste for picked pictures and files, in pick order. Pictures go as copies named "Image 1.png",
         /// "Image 2.png"... in a new folder under %TEMP%\ClipVault\Paste, so apps that attach them show readable names
         /// instead of ClipVault's ids. Folders from pastes over a day old are removed. Runs off the UI thread.
@@ -1389,6 +1383,12 @@ namespace ClipVault
             return list.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
 
+        /// <summary>
+        /// Pastes the picked items in pick order. All text: one paste, one item per line. All files: one file list.
+        /// Pictures (with or without files): first offered as one file list, so apps that take files (Explorer, chats
+        /// in the browser, Slack...) get them all at once; an app that doesn't take the list within a second (a
+        /// terminal, Word, Paint...) gets them one by one instead. Mixed with text: one by one.
+        /// </summary>
         async void PastePicks()
         {
             var items = picks.Select(p => p.Item).ToList();
@@ -1402,15 +1402,41 @@ namespace ClipVault
                 await ReturnAndPaste(null, info + " as one text");
                 return;
             }
+            if (items.All(i => i.Kind == ItemKind.Files))
+            {
+                var all = items.SelectMany(i => i.Files ?? new string[0]).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                if (!await clipboard.PutAsync(new ClipItem { Kind = ItemKind.Files, Files = all }, false)) { Log.Write("Paste (" + info + "): couldn't put the files on the clipboard"); return; }
+                await ReturnAndPaste(null, info + " as one file list of " + all.Length);
+                return;
+            }
+            bool returned = false;
             if (items.All(i => i.Kind == ItemKind.Files || i.Kind == ItemKind.Image))
             {
                 var history = store;
                 var files = await Task.Run(() => PasteFileList(items, history));
                 if (files.Length == 0) { Log.Write("Paste (" + info + "): none of the files or pictures exist any more"); return; }
-                if (!await clipboard.PutAsync(new ClipItem { Kind = ItemKind.Files, Files = files }, false)) { Log.Write("Paste (" + info + "): couldn't put the files on the clipboard"); return; }
-                await ReturnAndPaste(null, info + " as one file list of " + files.Length);
-                return;
+                var list = clipboard.PreparePromisedFiles(files);
+                if (!await clipboard.PutAsync(list)) { Log.Write("Paste (" + info + "): couldn't put the files on the clipboard"); return; }
+                if (!await ReturnAndPaste(null, info + ", offered as one file list of " + files.Length)) return;
+                if (await Task.WhenAny(list.FilesRead, Task.Delay(1000)) == list.FilesRead)
+                {
+                    Log.Write("Paste (" + info + "): " + ForegroundName() + " took the file list");
+                    return;
+                }
+                Log.Write("Paste (" + info + "): " + ForegroundName() + " didn't take the file list, pasting one by one");
+                if (target != IntPtr.Zero && Native.GetForegroundWindow() != target) { Log.Write("Paste (" + info + "): stopped, focus moved to " + ForegroundName()); return; }
+                returned = true;
             }
+            await PasteOneByOne(items, info, returned);
+        }
+
+        /// <summary>
+        /// One paste per item (text items end with a line break), waiting between them so the app reads each one before
+        /// the clipboard changes. For a picture the wait ends as soon as the app takes it off the clipboard.
+        /// returned: focus is already back in the app, so the first item needs only Ctrl+V.
+        /// </summary>
+        async Task PasteOneByOne(List<ClipItem> items, string info, bool returned)
+        {
             IntPtr t = target;
             var sw = Stopwatch.StartNew();
             int signalled = 0, timedOut = 0;
@@ -1425,7 +1451,7 @@ namespace ClipVault
                 if (current == null || !await clipboard.PutAsync(current)) { Log.Write("Paste (" + info + "): couldn't put item " + (n + 1) + " (" + items[n].Kind + ") on the clipboard"); return; }
                 // Read the next item from disk while this one is pasted.
                 var upcoming = n + 1 < items.Count ? prepare(n + 1) : null;
-                if (n == 0) { if (!await ReturnAndPaste(null, info + ", one by one")) return; }
+                if (n == 0 && !returned) { if (!await ReturnAndPaste(null, info + ", one by one")) return; }
                 else Native.SendCtrlV();
                 if (upcoming == null) break;
 

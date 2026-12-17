@@ -155,14 +155,16 @@ namespace ClipVault
         public static void SetDelayed(uint format) { SetClipboardData(format, IntPtr.Zero); }
 
         /// <summary>CF_HDROP: a DROPFILES header followed by zero-separated wide paths and a final zero.</summary>
-        public static bool SetFiles(string[] files)
+        public static bool SetFiles(string[] files) { return SetBytes(CF_HDROP, FilesBytes(files)); }
+
+        public static byte[] FilesBytes(string[] files)
         {
             var ms = new MemoryStream();
             var w = new BinaryWriter(ms);
             w.Write(20); w.Write(0); w.Write(0); w.Write(0); w.Write(1); // pFiles, pt.x, pt.y, fNC, fWide
             foreach (var f in files) w.Write(Encoding.Unicode.GetBytes(f + "\0"));
             w.Write((short)0);
-            return SetBytes(CF_HDROP, ms.ToArray());
+            return ms.ToArray();
         }
 
         public static string FormatNames()
@@ -220,6 +222,15 @@ namespace ClipVault
         // Set by the clipboard thread while it holds the clipboard; used and cleared by the listener window (UI thread).
         volatile DelayedPicture delayed;
 
+        /// <summary>A file list ClipVault only promised (multi-select paste), so it learns whether the app takes it.</summary>
+        sealed class DelayedFiles
+        {
+            public byte[] Hdrop;
+            public bool Done;
+            public Prepared Owner;
+        }
+        volatile DelayedFiles delayedFiles; // same threading as `delayed`
+
         /// <summary>An item read from disk and ready to go on the clipboard (PrepareAsync, then PutAsync).</summary>
         public sealed class Prepared
         {
@@ -228,6 +239,10 @@ namespace ClipVault
             internal byte[] Png;
             internal string[] Files;
             internal bool Quiet;
+            internal bool FilesPromised; // the file list is only promised: FilesRead says when an app takes it
+            internal readonly TaskCompletionSource<bool> FilesReadSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            /// <summary>Completes when another app takes the promised file list off the clipboard.</summary>
+            public Task FilesRead { get { return FilesReadSource.Task; } }
             internal readonly TaskCompletionSource<bool> ReadSource = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             internal int LastReadTick; // Environment.TickCount of the latest read by another app (UI thread only)
             /// <summary>True when the PNG and bitmap go on the clipboard (not a picture pasted as its file path).</summary>
@@ -272,8 +287,15 @@ namespace ClipVault
                 // An app is reading a picture ClipVault only promised; it waits until this returns. The clipboard
                 // is already open (by that app), so the data is just set.
                 handled = true;
+                uint format = (uint)w.ToInt64();
+                if (format == Win32Clipboard.CF_HDROP)
+                {
+                    var f = delayedFiles;
+                    if (f != null && RenderFiles(f) && !ReaderIsSelf()) f.Owner.FilesReadSource.TrySetResult(true);
+                    return IntPtr.Zero;
+                }
                 var p = delayed;
-                if (p != null && Render(p, (uint)w.ToInt64()))
+                if (p != null && Render(p, format))
                 {
                     IntPtr reader = Win32Clipboard.GetOpenClipboardWindow();
                     uint pid = 0;
@@ -286,11 +308,16 @@ namespace ClipVault
                 // ClipVault is closing while it still owns a promised picture: hand over the rest so it stays pasteable.
                 handled = true;
                 var p = delayed;
-                if (p != null && Win32Clipboard.Open(hwnd))
+                var f = delayedFiles;
+                if ((p != null || f != null) && Win32Clipboard.Open(hwnd))
                 {
                     try
                     {
-                        if (Win32Clipboard.GetClipboardOwner() == hwnd) { Render(p, FmtPng); Render(p, Win32Clipboard.CF_DIB); }
+                        if (Win32Clipboard.GetClipboardOwner() == hwnd)
+                        {
+                            if (p != null) { Render(p, FmtPng); Render(p, Win32Clipboard.CF_DIB); }
+                            if (f != null) RenderFiles(f);
+                        }
                     }
                     finally { Win32Clipboard.CloseClipboard(); }
                 }
@@ -298,8 +325,29 @@ namespace ClipVault
             else if (msg == Win32Clipboard.WM_DESTROYCLIPBOARD)
             {
                 delayed = null; // the clipboard was emptied (by another app, or by ClipVault's next paste)
+                delayedFiles = null;
             }
             return IntPtr.Zero;
+        }
+
+        /// <summary>True when ClipVault itself has the clipboard open (its own capture), not another app.</summary>
+        static bool ReaderIsSelf()
+        {
+            IntPtr reader = Win32Clipboard.GetOpenClipboardWindow();
+            uint pid = 0;
+            if (reader != IntPtr.Zero) Native.GetWindowThreadProcessId(reader, out pid);
+            return pid == ownPid;
+        }
+
+        /// <summary>Sets the promised file list. True when it went on the clipboard.</summary>
+        static bool RenderFiles(DelayedFiles f)
+        {
+            try
+            {
+                if (!f.Done) f.Done = Win32Clipboard.SetBytes(Win32Clipboard.CF_HDROP, f.Hdrop);
+                return f.Done;
+            }
+            catch (Exception ex) { Log.Write(ex); return false; }
         }
 
         /// <summary>Sets one promised picture format. True when the data went on the clipboard.</summary>
@@ -607,6 +655,12 @@ namespace ClipVault
         /// <summary>Plain text, ready for PutAsync (multi-select paste).</summary>
         public Prepared PrepareText(string text, bool quiet) { return new Prepared { Kind = ItemKind.Text, Text = text, Quiet = quiet }; }
 
+        /// <summary>
+        /// A file list that is only promised, kept out of clipboard history, ready for PutAsync (multi-select paste).
+        /// FilesRead completes when the app being pasted into takes it; an app that can't use files never does.
+        /// </summary>
+        public Prepared PreparePromisedFiles(string[] files) { return new Prepared { Kind = ItemKind.Files, Files = files, Quiet = true, FilesPromised = true }; }
+
         /// <summary>Puts a prepared item on the clipboard. Never blocks the UI thread; gives up (false) if the clipboard stays busy.</summary>
         public async Task<bool> PutAsync(Prepared p)
         {
@@ -664,7 +718,13 @@ namespace ClipVault
                             }
                             break;
                         case ItemKind.Files:
-                            Win32Clipboard.SetFiles(p.Files);
+                            if (p.FilesPromised)
+                            {
+                                delayedFiles = new DelayedFiles { Hdrop = Win32Clipboard.FilesBytes(p.Files), Owner = p };
+                                Win32Clipboard.SetDelayed(Win32Clipboard.CF_HDROP);
+                                if (!Win32Clipboard.Has(Win32Clipboard.CF_HDROP)) { Log.Write("Paste: the file list did not make it onto the clipboard"); return false; }
+                            }
+                            else Win32Clipboard.SetFiles(p.Files);
                             Win32Clipboard.SetBytes(FmtDropEffect, BitConverter.GetBytes(1)); // copy, not move
                             break;
                     }
