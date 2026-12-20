@@ -718,6 +718,24 @@ namespace ClipVault
         }
         IntPtr foregroundAtShow;
 
+        // Terminals read a file list only to type its paths as text, so multi-select pictures go to them one by one.
+        static readonly string[] terminals = { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh",
+            "wezterm-gui", "alacritty", "mintty", "ConEmu64", "ConEmu", "Tabby", "Hyper", "kitty", "Warp", "WaveTerm" };
+
+        /// <summary>True when the window belongs to a terminal (Windows Terminal, the console, WezTerm...).</summary>
+        static bool IsTerminal(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            try
+            {
+                using (var p = Process.GetProcessById((int)pid))
+                    return terminals.Any(n => string.Equals(n, p.ProcessName, StringComparison.OrdinalIgnoreCase));
+            }
+            catch { return false; }
+        }
+
         static bool IsOurs(IntPtr hwnd)
         {
             uint pid;
@@ -1387,7 +1405,8 @@ namespace ClipVault
         /// Pastes the picked items in pick order. All text: one paste, one item per line. All files: one file list.
         /// Pictures (with or without files): first offered as one file list, so apps that take files (Explorer, chats
         /// in the browser, Slack...) get them all at once; an app that doesn't take the list within a second (a
-        /// terminal, Word, Paint...) gets them one by one instead. Mixed with text: one by one.
+        /// terminal, Word, Paint...) gets them one by one instead. Terminals take the list but only as typed paths, so
+        /// pictures go to them one by one from the start. Mixed with text: one by one.
         /// </summary>
         async void PastePicks()
         {
@@ -1410,7 +1429,14 @@ namespace ClipVault
                 return;
             }
             bool returned = false;
-            if (items.All(i => i.Kind == ItemKind.Files || i.Kind == ItemKind.Image))
+            if (items.Any(i => i.Kind == ItemKind.Image) && IsTerminal(target))
+            {
+                // A terminal takes the file list but only types the paths ("...\Image 1.png" "...\Image 2.png"),
+                // which Claude Code and other CLIs don't attach. One by one, each picture arrives the way a single
+                // paste does.
+                Log.Write("Paste (" + info + "): the app is a terminal, pasting one by one");
+            }
+            else if (items.All(i => i.Kind == ItemKind.Files || i.Kind == ItemKind.Image))
             {
                 var history = store;
                 var files = await Task.Run(() => PasteFileList(items, history));
