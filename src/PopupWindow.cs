@@ -38,7 +38,7 @@ namespace ClipVault
             foreach (var n in names) PropertyChanged(this, new PropertyChangedEventArgs(n));
         }
 
-        public void Refresh() { Notify("Tag", "TagVis", "PinVis", "PinGlyph", "PinTip", "PinBrush", "Preview", "Ago"); }
+        public void Refresh() { Notify("Tag", "TagVis", "PinVis", "PinGlyph", "PinTip", "PinBrush", "Preview", "Ago", "Note", "NoteVis"); }
 
         public bool IsHeader { get { return false; } }
 
@@ -92,6 +92,25 @@ namespace ClipVault
         public Visibility PinVis { get { return Vis(Item.Pinned); } }
         public string Tag { get { return Item.Tag; } }
 
+        // Note: why this item was kept. Only pinned items have one.
+        bool noteEditing;
+        string noteDraft = "";
+        public string Note { get { return Item.Note; } }
+        public Visibility NoteVis { get { return Vis(Item.Pinned && Item.Note != null && !noteEditing); } }
+        public Visibility NoteEditVis { get { return Vis(noteEditing); } }
+        /// <summary>True while the note is being written: the card shows a text box instead of the note.</summary>
+        public bool NoteEditing
+        {
+            get { return noteEditing; }
+            set { if (noteEditing != value) { noteEditing = value; Notify("NoteEditing", "NoteEditVis", "NoteVis"); } }
+        }
+        /// <summary>What is typed in the note box, not saved yet.</summary>
+        public string NoteDraft
+        {
+            get { return noteDraft; }
+            set { if (noteDraft != value) { noteDraft = value; Notify("NoteDraft"); } }
+        }
+
         public bool ActionsOpen
         {
             get { return actionsOpen; }
@@ -124,7 +143,7 @@ namespace ClipVault
             set { if (actionsShown != value) { actionsShown = value; Notify("ActionsShown"); } }
         }
 
-        // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Paint and on links), so the slide is always 3 buttons wide.
+        // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Paint and on links, one more on pinned cards), so the slide is always 3 buttons wide.
         int StripWidth { get { return 118; } } // 3 buttons (34 px) per row + margins
         public GridLength ActionsWidth { get { return new GridLength(StripWidth); } }
         public Thickness StripMargin { get { return new Thickness(0, 0, -StripWidth, 0); } }
@@ -244,6 +263,7 @@ namespace ClipVault
             if (string.IsNullOrEmpty(query)) return true;
             var c = StringComparison.OrdinalIgnoreCase;
             if (Item.Tag != null && Item.Tag.IndexOf(query, c) >= 0) return true;
+            if (Item.Pinned && Item.Note != null && Item.Note.IndexOf(query, c) >= 0) return true;
             switch (Item.Kind)
             {
                 case ItemKind.Text: return (Item.Text ?? "").IndexOf(query, c) >= 0;
@@ -387,6 +407,7 @@ namespace ClipVault
         void ShowPage(Page next)
         {
             bool changed = next != page;
+            if (next != Page.List) EndNote(true, false);
             page = next;
             settingsVisible = next == Page.Settings;
             var listVis = next == Page.List ? Visibility.Visible : Visibility.Collapsed;
@@ -523,6 +544,9 @@ namespace ClipVault
             }
             Find<TextBlock>("DetailTitle").Text = title;
             Find<ContentControl>("DetailContent").Content = content;
+            bool hasNote = it.Pinned && it.Note != null;
+            Find<FrameworkElement>("DetailNote").Visibility = hasNote ? Visibility.Visible : Visibility.Collapsed;
+            Find<TextBlock>("DetailNoteText").Text = hasNote ? it.Note : "";
             Find<ScrollViewer>("DetailScroll").ScrollToTop();
             ShowPage(Page.Detail);
         }
@@ -813,6 +837,7 @@ namespace ClipVault
             shownAt = DateTime.MinValue;
             lostFocusTicks = 0;
             SaveDetailEdits(); // closing the panel while editing keeps the edits
+            EndNote(true, false); // and a note being written
             CancelSmart();     // a grammar fix / text extraction still running is dropped, never pasted later
             ClearPicks();      // every open starts without a multi-selection
             focusWatch.Stop();
@@ -925,6 +950,7 @@ namespace ClipVault
                 suppressClick = false;
                 var src = e.OriginalSource as DependencyObject;
                 dragCandidate = InsideButton(src) ? null : VmOf(e.OriginalSource);
+                if (dragCandidate == noteVm) dragCandidate = null; // dragging in the note box selects text
                 dragStart = e.GetPosition(list);
             };
             list.PreviewMouseMove += OnDragMove;
@@ -1226,6 +1252,7 @@ namespace ClipVault
                 vm.Picking = picks.Count > 0;
                 vms[it.Id] = vm;
             }
+            if (noteVm != null && !vms.ContainsKey(noteVm.Item.Id)) noteVm = null; // its item was deleted
             if (picks.RemoveAll(p => !vms.ContainsKey(p.Item.Id)) > 0) UpdatePicks(); // a picked item was deleted
 
             if (currentFolder != null && store.FindFolder(currentFolder) == null) { currentFolder = null; UpdateChrome(); } // folder was deleted
@@ -1332,7 +1359,7 @@ namespace ClipVault
             var folder = FolderUnder(e.OriginalSource);
             if (folder != null) { OpenFolder(folder.Folder.Id); return; }
             var vm = VmOf(e.OriginalSource);
-            if (vm == null) return;
+            if (vm == null || vm == noteVm) return; // clicking in a card whose note is being written must not paste it
             // Ctrl+click starts multi-select; while it is on, a plain click picks / unpicks too.
             if (picks.Count > 0 || (Keyboard.Modifiers & ModifierKeys.Control) != 0) { TogglePick(vm); return; }
             if (vm.ActionsOpen || view.OfType<ItemVM>().Any(v => v.ActionsOpen)) { CloseActions(null); return; }
@@ -1346,6 +1373,7 @@ namespace ClipVault
         void TogglePick(ItemVM vm)
         {
             if (picks.Count == 0) CloseActions(null);
+            EndNote(true, false);
             if (!picks.Remove(vm)) picks.Add(vm);
             UpdatePicks();
         }
@@ -1522,18 +1550,71 @@ namespace ClipVault
                     // One click pins, the next click unpins (unpinning also removes the tag).
                     // The card shrinks away, then grows in at its new place (pinned items live at the bottom).
                     var item = vm.Item;
+                    if (vm == noteVm) EndNote(true, false);
                     Collapse(vm, () => { store.SetPin(item, !item.Pinned, null); AppearAfterMove(vm); });
                     break;
                 case "tagmenu": ShowTagMenu(btn, vm); break;
                 case "paint": OpenInPaint(vm); break;
                 case "openlink": OpenLink(vm); break;
                 case "expand": Expand(vm); break;
+                case "note":
+                    if (picks.Count > 0 || (Keyboard.Modifiers & ModifierKeys.Control) != 0) TogglePick(vm);
+                    else StartNote(vm);
+                    break;
+                case "notesave": EndNote(true, true); break;
+                case "notecancel": EndNote(false, true); break;
                 case "delete":
                     var gone = vm.Item;
                     Collapse(vm, () => store.Delete(gone));
                     break;
             }
         }
+
+        // ----- notes: why a pinned item was kept -----
+
+        ItemVM noteVm; // the card whose note is being written
+
+        /// <summary>Opens the note box in a pinned card. A note open in another card is saved first.</summary>
+        void StartNote(ItemVM vm)
+        {
+            if (!vm.Item.Pinned) return;
+            if (vm != noteVm) { EndNote(true, false); vm.NoteDraft = vm.Item.Note ?? ""; }
+            noteVm = vm;
+            CloseActions(null);
+            list.SelectedItem = vm;
+            list.ScrollIntoView(vm);
+            list.UpdateLayout();
+            var c = ContainerOf(vm);
+            if (c == null) { vm.NoteEditing = true; return; }
+            ResizeSmoothly(c, () => vm.NoteEditing = true);
+            var box = FindChild<TextBox>(c);
+            if (box == null) return;
+            box.Focus();
+            box.CaretIndex = box.Text.Length;
+            // Once the card has grown, make sure all of it (Save included) is in view.
+            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
+            timer.Tick += delegate { timer.Stop(); if (noteVm == vm && IsVisible) { var now = ContainerOf(vm); if (now != null) now.BringIntoView(); } };
+            timer.Start();
+        }
+
+        /// <summary>Closes the note box, saving what was typed or dropping it.</summary>
+        void EndNote(bool save, bool refocus)
+        {
+            var vm = noteVm;
+            if (vm == null) return;
+            noteVm = null;
+            Action close = () =>
+            {
+                vm.NoteEditing = false;
+                if (save) store.SetNote(vm.Item, vm.NoteDraft);
+                vm.Refresh();
+            };
+            var c = IsVisible ? ContainerOf(vm) : null;
+            if (c == null) close(); else ResizeSmoothly(c, close);
+            if (refocus) { list.SelectedItem = vm; FocusSelected(); }
+        }
+
+        bool InNoteBox { get { return noteVm != null && Keyboard.FocusedElement is TextBox && VmOf(Keyboard.FocusedElement) == noteVm; } }
 
         // ----- quick card animations (about 0.15 s) -----
 
@@ -1979,6 +2060,13 @@ namespace ClipVault
 
         void OnKey(object sender, KeyEventArgs e)
         {
+            if (InNoteBox)
+            {
+                // Writing a note: Enter saves, Esc cancels, every other key belongs to the text box.
+                if (e.Key == Key.Enter) { EndNote(true, true); e.Handled = true; }
+                else if (e.Key == Key.Escape) { EndNote(false, true); e.Handled = true; }
+                return;
+            }
             // Show the keyboard position ring once the keyboard is used to move around (see Popup.xaml).
             switch (e.Key)
             {
@@ -2050,6 +2138,10 @@ namespace ClipVault
                         e.Handled = true;
                     }
                     break;
+                case Key.F2:
+                    var noted = list.SelectedItem as ItemVM;
+                    if (!inSearch && !emoji && picks.Count == 0 && noted != null && noted.Item.Pinned) { StartNote(noted); e.Handled = true; }
+                    break;
                 case Key.Apps:
                     if (list.SelectedItem is ItemVM) { var s = (ItemVM)list.SelectedItem; CloseActions(s); s.ActionsOpen = !s.ActionsOpen; e.Handled = true; }
                     break;
@@ -2067,7 +2159,7 @@ namespace ClipVault
         {
             // Typing anywhere starts a search (only on the history list).
             if (page != Page.List || currentFolder != null) return;
-            if (search.IsKeyboardFocusWithin || newTag.IsKeyboardFocusWithin || nameBox.IsKeyboardFocusWithin) return;
+            if (search.IsKeyboardFocusWithin || newTag.IsKeyboardFocusWithin || nameBox.IsKeyboardFocusWithin || InNoteBox) return;
             if (string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0])) return;
             search.Focus();
             search.Text += e.Text;

@@ -447,6 +447,7 @@ namespace ClipVault
                 else if (store.GetText(item) != text) store.UpdateText(item, text);
                 item.Pinned = true;
                 item.Tag = TagNameForId(GetStr(f, "tag"));
+                if (f.ContainsKey("note")) item.Note = GetStr(f, "note"); // missing = written by a version without notes: keep ours
                 string folderId = GetStr(f, "folder");
                 item.FolderId = folderId != null && store.FindFolder(folderId) != null ? folderId : null;
                 item.Updated = r.Updated;
@@ -522,8 +523,8 @@ namespace ClipVault
                 string text = store.GetText(i) ?? "", tag = i.Tag == null ? null : store.TagId(i.Tag);
                 yield return new LocalEntity
                 {
-                    Path = "items/" + i.Id, Hash = Fingerprint("item", text, tag, i.FolderId), Updated = i.Updated,
-                    Fields = () => new Dictionary<string, object> { { "text", Str(text) }, { "tag", Str(tag) }, { "folder", Str(i.FolderId) }, { "created", Int(i.Created) } }
+                    Path = "items/" + i.Id, Hash = ItemHash(text, tag, i.FolderId, i.Note), Updated = i.Updated,
+                    Fields = () => new Dictionary<string, object> { { "text", Str(text) }, { "tag", Str(tag) }, { "folder", Str(i.FolderId) }, { "note", Str(i.Note) }, { "created", Int(i.Created) } }
                 };
             }
         }
@@ -535,7 +536,13 @@ namespace ClipVault
             var f = r.Fields;
             if (r.Path.StartsWith("tags/")) return Fingerprint("tag", GetStr(f, "name"), GetStr(f, "icon"));
             if (r.Path.StartsWith("folders/")) return Fingerprint("folder", GetStr(f, "name"), GetStr(f, "parent"), GetStr(f, "tab"));
-            return Fingerprint("item", GetStr(f, "text") ?? "", GetStr(f, "tag"), GetStr(f, "folder"));
+            return ItemHash(GetStr(f, "text") ?? "", GetStr(f, "tag"), GetStr(f, "folder"), GetStr(f, "note"));
+        }
+
+        /// <summary>Items without a note keep the fingerprint they had before notes existed, so they don't all sync again.</summary>
+        static string ItemHash(string text, string tag, string folder, string note)
+        {
+            return note == null ? Fingerprint("item", text, tag, folder) : Fingerprint("item", text, tag, folder, note);
         }
 
         static string Fingerprint(params string[] parts)
