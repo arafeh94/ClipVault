@@ -27,6 +27,7 @@ namespace ClipVault
         [DataMember] public int Width;
         [DataMember] public int Height;
         [DataMember] public string[] Files;
+        [DataMember] public string Note;           // why it was kept, or null; only pinned items show it (kept while unpinned, back on the next pin)
         [DataMember] public string FolderId;       // null = not in a folder; items in folders are always pinned
         [DataMember] public long Updated;          // UTC ticks of the last change that matters for sync (pin, edit, tag, folder)
     }
@@ -290,6 +291,17 @@ namespace ClipVault
             }
             else item.Text = text;
             item.Hash = "T:" + Sha1(Encoding.Unicode.GetBytes(text));
+            item.Updated = Now;
+            Commit();
+        }
+
+        /// <summary>Sets the note on an item. An empty note removes it.</summary>
+        public void SetNote(ClipItem item, string note)
+        {
+            note = (note ?? "").Trim();
+            if (note.Length == 0) note = null;
+            if (note == item.Note) return;
+            item.Note = note;
             item.Updated = Now;
             Commit();
         }

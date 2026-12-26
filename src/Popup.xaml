@@ -125,6 +125,10 @@
                                         <DataTrigger Binding="{Binding Picked}" Value="True">
                                             <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
                                         </DataTrigger>
+                                        <!-- Its note is being written -->
+                                        <DataTrigger Binding="{Binding NoteEditing}" Value="True">
+                                            <Setter TargetName="Ring" Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </Setter.Value>
@@ -215,6 +219,37 @@
                                                 <TextBlock Text="{Binding FilesSub}" FontSize="12" Foreground="{DynamicResource Fg3Brush}" TextTrimming="CharacterEllipsis" />
                                             </StackPanel>
                                         </Grid>
+                                        <!-- Note: why this item was kept (pinned items). Click to edit. -->
+                                        <Button Tag="note" Focusable="False" Visibility="{Binding NoteVis}" Margin="0,8,0,0" HorizontalAlignment="Stretch">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border CornerRadius="4" Background="{DynamicResource TagBrush}">
+                                                        <Border x:Name="Over" CornerRadius="4" Padding="8,5,8,6">
+                                                            <DockPanel>
+                                                                <TextBlock Text="&#xE70B;" FontFamily="{DynamicResource IconFont}" FontSize="12"
+                                                                           Foreground="{DynamicResource Fg2Brush}" VerticalAlignment="Top" Margin="0,2,8,0" />
+                                                                <TextBlock Text="{Binding Note}" FontSize="12" Foreground="{DynamicResource Fg2Brush}"
+                                                                           TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="33" />
+                                                            </DockPanel>
+                                                        </Border>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Over" Property="Background" Value="{DynamicResource HoverBrush}" />
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                        </Button>
+                                        <StackPanel Visibility="{Binding NoteEditVis}" Margin="0,8,0,0">
+                                            <TextBox Text="{Binding NoteDraft, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Tag="Why keep this?"
+                                                     FontSize="13" Height="Auto" MinHeight="32" MaxHeight="90" Padding="8,6" MaxLength="500" TextWrapping="Wrap"
+                                                     AutomationProperties.Name="Note" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+                                                <Button Tag="notecancel" Style="{DynamicResource TextButton}" Content="Cancel" FontSize="13" Height="28" MinWidth="68" />
+                                                <Button Tag="notesave" Style="{DynamicResource AccentButton}" Content="Save" FontSize="13" Height="28" MinWidth="68" Margin="8,0,0,0" />
+                                            </StackPanel>
+                                        </StackPanel>
                                     </StackPanel>
                                     <Grid Grid.Column="1" VerticalAlignment="Top" Margin="4,-4,0,0">
                                     <!-- Multi-select: a round check in place of the buttons (empty, or the accent with the pick order) -->
@@ -340,6 +375,7 @@
                                     <Button Tag="openlink" Style="{DynamicResource IconButton}" Content="&#xE774;" ToolTip="Open link" Visibility="{Binding LinkVis}" />
                                     <Button Tag="paint" Style="{DynamicResource IconButton}" Content="&#xE790;" ToolTip="Open in Paint" Visibility="{Binding ImageVis}" />
                                     <Button Tag="tagmenu" Style="{DynamicResource IconButton}" Content="&#xE8EC;" ToolTip="Tag" />
+                                    <Button Tag="note" Style="{DynamicResource IconButton}" Content="&#xE70B;" ToolTip="Note (F2)" Visibility="{Binding PinVis}" />
                                 </UniformGrid>
                             </Grid>
                         </Grid>
@@ -400,10 +436,24 @@
                 <TextBlock x:Name="DetailTitle" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0,0,0" />
             </StackPanel>
             <ScrollViewer x:Name="DetailScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,8,-10,0">
-                <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                        CornerRadius="6" Padding="12,10" Margin="0,0,10,0">
-                    <ContentControl x:Name="DetailContent" Focusable="False" />
-                </Border>
+                <Grid Margin="0,0,10,0">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <!-- The item's whole note -->
+                    <Border x:Name="DetailNote" CornerRadius="4" Background="{DynamicResource TagBrush}" Padding="10,7,10,8" Margin="0,0,0,8" Visibility="Collapsed">
+                        <DockPanel>
+                            <TextBlock Text="&#xE70B;" FontFamily="{DynamicResource IconFont}" FontSize="13" Foreground="{DynamicResource Fg2Brush}"
+                                       VerticalAlignment="Top" Margin="0,2,8,0" />
+                            <TextBlock x:Name="DetailNoteText" FontSize="13" Foreground="{DynamicResource Fg2Brush}" TextWrapping="Wrap" />
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Row="1" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="12,10">
+                        <ContentControl x:Name="DetailContent" Focusable="False" />
+                    </Border>
+                </Grid>
             </ScrollViewer>
             <Button x:Name="DetailPaste" Grid.Row="2" Style="{DynamicResource TextButton}" Content="Paste" HorizontalAlignment="Right"
                     Width="96" Margin="0,8,0,12" ToolTip="Paste (Enter, or Ctrl+Enter while editing)" />

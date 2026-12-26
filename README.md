@@ -6,6 +6,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Large history** (500 items by default, adjustable) that survives restarts.
 - **Text, images, files and folders.** Ctrl+C in Explorer is saved too, and pasting it later copies the files again.
 - **Pin and tag.** Click the pin on any card to pin it (click again to unpin) so it's never removed. Create your own tags (e.g. `CMDS`) and pin items into them, and each tag gets its own tab.
+- **Notes on pinned items.** Click **⋯** and then the note button (or press **F2**) to write why you kept it. Search finds notes too, and pasting never includes them.
 - **Search** and **All / Text / Images / Files** tabs.
 - **Emoji picker** with full-color Windows emoji, search and recently used.
 - **Card actions.** Click **⋯** on a card to slide out:
@@ -16,7 +17,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Opens at your text cursor**, found the way Windows does it (UI Automation), in Chrome, VS Code, Terminal, Office and classic apps.
 - **Size** setting (100-150%) to make text and the popup bigger.
 - Follows Windows **light/dark mode** and **accent color**, with the Windows 11 acrylic backdrop.
-- **Sync between PCs** (optional): pinned text, tags and folders with an account, optionally end-to-end encrypted. Manual **Push** / **Pull** with a preview; the newer change wins.
+- **Sync between PCs** (optional): pinned text (with its notes), tags and folders with an account, optionally end-to-end encrypted. Manual **Push** / **Pull** with a preview; the newer change wins.
 - **Private.** No telemetry, and no network access unless you set up Sync and press Push or Pull. Everything else stays in `%LOCALAPPDATA%\ClipVault`.
 
 ## Screenshots
@@ -34,6 +35,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 | **Shift+Enter** | Paste as plain text |
 | **↑ ↓** | Move through items |
 | Type anything | Search |
+| **F2** | Write a note on the selected pinned item |
 | **Delete** | Delete the selected item |
 | **Menu key** | Show the actions for the selected item |
 | **Esc** / click outside | Close |
