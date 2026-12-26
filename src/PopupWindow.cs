@@ -746,8 +746,17 @@ namespace ClipVault
         static readonly string[] terminals = { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh",
             "wezterm-gui", "alacritty", "mintty", "ConEmu64", "ConEmu", "Tabby", "Hyper", "kitty", "Warp", "WaveTerm" };
 
+        // Firefox and browsers built on it give a web page only the first file of a pasted list (Mozilla bug 864052),
+        // so multi-select pictures and files go to them one by one.
+        static readonly string[] oneFileBrowsers = { "firefox", "zen", "librewolf", "waterfox", "floorp", "palemoon" };
+
         /// <summary>True when the window belongs to a terminal (Windows Terminal, the console, WezTerm...).</summary>
-        static bool IsTerminal(IntPtr hwnd)
+        static bool IsTerminal(IntPtr hwnd) { return BelongsTo(hwnd, terminals); }
+
+        /// <summary>True when the window belongs to a browser that takes one file per paste (Firefox).</summary>
+        static bool TakesOneFile(IntPtr hwnd) { return BelongsTo(hwnd, oneFileBrowsers); }
+
+        static bool BelongsTo(IntPtr hwnd, string[] processes)
         {
             if (hwnd == IntPtr.Zero) return false;
             uint pid;
@@ -755,7 +764,7 @@ namespace ClipVault
             try
             {
                 using (var p = Process.GetProcessById((int)pid))
-                    return terminals.Any(n => string.Equals(n, p.ProcessName, StringComparison.OrdinalIgnoreCase));
+                    return processes.Any(n => string.Equals(n, p.ProcessName, StringComparison.OrdinalIgnoreCase));
             }
             catch { return false; }
         }
@@ -1434,7 +1443,8 @@ namespace ClipVault
         /// Pictures (with or without files): first offered as one file list, so apps that take files (Explorer, chats
         /// in the browser, Slack...) get them all at once; an app that doesn't take the list within a second (a
         /// terminal, Word, Paint...) gets them one by one instead. Terminals take the list but only as typed paths, so
-        /// pictures go to them one by one from the start. Mixed with text: one by one.
+        /// pictures go to them one by one from the start. So do pictures and files in Firefox, which takes the list but
+        /// passes on only its first file. Mixed with text: one by one.
         /// </summary>
         async void PastePicks()
         {
@@ -1447,6 +1457,16 @@ namespace ClipVault
                 string text = string.Join("\r\n", items.Select(i => store.GetText(i) ?? ""));
                 if (!await clipboard.PutTextAsync(text)) { Log.Write("Paste (" + info + "): couldn't put the text on the clipboard"); return; }
                 await ReturnAndPaste(null, info + " as one text");
+                return;
+            }
+            if (TakesOneFile(target))
+            {
+                // One paste per file, so an item holding several files is split up.
+                items = items.SelectMany(i => i.Kind != ItemKind.Files ? new[] { i }
+                    : (i.Files ?? new string[0]).Select(f => new ClipItem { Kind = ItemKind.Files, Files = new[] { f } })).ToList();
+                if (items.Count == 0) return;
+                Log.Write("Paste (" + info + "): the browser takes one file per paste, pasting " + items.Count + " one by one");
+                await PasteOneByOne(items, info, false);
                 return;
             }
             if (items.All(i => i.Kind == ItemKind.Files))
@@ -1494,6 +1514,7 @@ namespace ClipVault
             IntPtr t = target;
             var sw = Stopwatch.StartNew();
             int signalled = 0, timedOut = 0;
+            bool web = TakesOneFile(t), whatsApp = web && Native.WindowTitle(t).IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0;
             // Quiet: Windows clipboard history and other clipboard tools leave these alone, so the first app to take
             // a picture off the clipboard is the one being pasted into.
             Func<int, Task<ClipboardService.Prepared>> prepare = i => items[i].Kind == ItemKind.Text
@@ -1516,11 +1537,13 @@ namespace ClipVault
                     if (await Task.WhenAny(current.Read, Task.Delay(700)) == current.Read)
                     {
                         signalled++;
-                        await clipboard.SettleAsync(current); // let the app finish reading (other formats) and close the clipboard
+                        await clipboard.SettleAsync(current, web ? 120 : 250); // let the app finish reading (other formats) and close the clipboard
                     }
                     else timedOut++;
                 }
-                else await Task.Delay(300);
+                else await Task.Delay(web ? 200 : 300);
+                // WhatsApp Web opens a preview for the first item, and a paste while that opens is lost.
+                if (whatsApp) await Task.Delay(n == 0 ? 500 : 100);
                 current = await upcoming;
                 if (t != IntPtr.Zero && Native.GetForegroundWindow() != t) { Log.Write("Paste (" + info + "): stopped after " + (n + 1) + ", focus moved to " + ForegroundName()); return; }
             }
