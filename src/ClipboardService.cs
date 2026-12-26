@@ -639,13 +639,13 @@ namespace ClipVault
         /// After an app took a picture: waits until it has stopped reading (apps that use OLE open the clipboard once
         /// per format) and closed the clipboard, so the next item doesn't replace the picture halfway through.
         /// </summary>
-        public async Task SettleAsync(Prepared p)
+        public async Task SettleAsync(Prepared p, int quietMs)
         {
-            const int QuietMs = 250, MaxMs = 1500;
+            const int MaxMs = 1500;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < MaxMs)
             {
-                bool quiet = unchecked(Environment.TickCount - p.LastReadTick) >= QuietMs;
+                bool quiet = unchecked(Environment.TickCount - p.LastReadTick) >= quietMs;
                 IntPtr open = Win32Clipboard.GetOpenClipboardWindow();
                 if (quiet && (open == IntPtr.Zero || open == owner)) return;
                 await Task.Delay(20);

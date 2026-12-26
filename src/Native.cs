@@ -6,6 +6,16 @@ namespace ClipVault
 {
     internal static class Native
     {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int max);
+
+        /// <summary>A window's title ("" when it has none). A browser's title holds the page's title.</summary>
+        public static string WindowTitle(IntPtr hwnd)
+        {
+            var sb = new System.Text.StringBuilder(512);
+            GetWindowText(hwnd, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
         public const int WM_CLIPBOARDUPDATE = 0x031D;
         public const int WH_KEYBOARD_LL = 13;
         public const int WM_KEYDOWN = 0x0100, WM_KEYUP = 0x0101, WM_SYSKEYDOWN = 0x0104, WM_SYSKEYUP = 0x0105;

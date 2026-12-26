@@ -1514,7 +1514,7 @@ namespace ClipVault
             IntPtr t = target;
             var sw = Stopwatch.StartNew();
             int signalled = 0, timedOut = 0;
-            bool web = TakesOneFile(t);
+            bool web = TakesOneFile(t), whatsApp = web && Native.WindowTitle(t).IndexOf("WhatsApp", StringComparison.OrdinalIgnoreCase) >= 0;
             // Quiet: Windows clipboard history and other clipboard tools leave these alone, so the first app to take
             // a picture off the clipboard is the one being pasted into.
             Func<int, Task<ClipboardService.Prepared>> prepare = i => items[i].Kind == ItemKind.Text
@@ -1537,14 +1537,13 @@ namespace ClipVault
                     if (await Task.WhenAny(current.Read, Task.Delay(700)) == current.Read)
                     {
                         signalled++;
-                        await clipboard.SettleAsync(current); // let the app finish reading (other formats) and close the clipboard
+                        await clipboard.SettleAsync(current, web ? 120 : 250); // let the app finish reading (other formats) and close the clipboard
                     }
                     else timedOut++;
                 }
-                else await Task.Delay(300);
-                // The browser has the item now, but the page still has to handle it. The first one can open a preview
-                // (WhatsApp Web), and a paste while that opens is lost.
-                if (web) await Task.Delay(n == 0 ? 1000 : 350);
+                else await Task.Delay(web ? 200 : 300);
+                // WhatsApp Web opens a preview for the first item, and a paste while that opens is lost.
+                if (whatsApp) await Task.Delay(n == 0 ? 500 : 100);
                 current = await upcoming;
                 if (t != IntPtr.Zero && Native.GetForegroundWindow() != t) { Log.Write("Paste (" + info + "): stopped after " + (n + 1) + ", focus moved to " + ForegroundName()); return; }
             }
