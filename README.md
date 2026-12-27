@@ -7,19 +7,18 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Text, images, files and folders.** Ctrl+C in Explorer is saved too, and pasting it later copies the files again.
 - **Pin and tag.** Click the pin on any card to pin it (click again to unpin) so it's never removed. Create your own tags (e.g. `CMDS`) and pin items into them, and each tag gets its own tab.
 - **Notes on pinned items.** Click **⋯** and then the note button (or press **F2**) to write why you kept it. Search finds notes too, and pasting never includes them.
-- **The newest on top.** A pin that comes from another device goes to the top of the list too, by when it arrived, also when it has a tag or is in a folder. After a week, or **Clear all**, it is only among your pins.
 - **Search** and **All / Text / Images / Files** tabs.
-- **Synced** tab (the cloud): everything that is the same on all your devices, whatever tag or folder it has, the last pinned on top.
+- **Synced** tab (the cloud): the 10 newest things you copied on your other devices, texts and pictures. Pin one to keep it.
 - **Emoji picker** with full-color Windows emoji, search and recently used.
 - **Card actions.** Click **⋯** on a card to slide out:
   - **Ask Claude**: sends the item to your latest Claude Code conversation (`claude --continue "<item>"`)
   - **Paste as plain text** (text), **Save as…** (images), **Open location** (files)
   - **Tag** (pin into one of your tags), and **Delete**
-- **Clear all** removes everything except pinned items.
+- **Clear all** removes everything except pinned items. On the Synced tab it empties only that list, on this PC.
 - **Opens at your text cursor**, found the way Windows does it (UI Automation), in Chrome, VS Code, Terminal, Office and classic apps.
 - **Size** setting (100-150%) to make text and the popup bigger.
 - Follows Windows **light/dark mode** and **accent color**, with the Windows 11 acrylic backdrop.
-- **Sync** (optional): pinned text (with its notes), tags and folders, the same on all your devices. Changes arrive by themselves; the newer change wins.
+- **Sync** (optional): what you copy, and your pins (with their notes), tags and folders, on all your devices. Changes arrive by themselves; the newer change wins.
 - **Private.** No telemetry, and no network access unless you sign in to Sync. Everything else stays in `%LOCALAPPDATA%\ClipVault`.
 
 ## Screenshots
@@ -58,14 +57,19 @@ ClipVault skips clipboard content that apps mark as private (password managers u
 ## Sync (optional)
 
 Sync keeps your **pinned text and pictures, tags (with built-in icons) and folders** the same on all your devices. A picture stays as it is
-where you pinned it; the others get a small copy (JPEG, at most 1600 px). Files, unpinned history and settings stay on each PC. It's **off until you sign in**.
+where you pinned it; the others get a small copy (JPEG, at most 1600 px). Files, the history and settings stay on each PC. It's **off until you sign in**.
+
+While you are signed in, **the texts and pictures you copy also go to the Synced tab of your other devices**, which shows the 10 newest from all of them.
+Your account holds the last 10 copies of each device, until newer ones take their place. Nothing is sent that ClipVault doesn't save: what apps mark as
+private, or what you copy while saving is paused. To stop it, turn off **⚙ → Sync → Sync what I copy**: this PC then sends no more copies and takes back
+the ones it sent. It still receives.
 
 1. Install [My Apps](https://is.gd/appstor), and ClipVault from it.
 2. **Win+V → ⚙ → Sync → Sign in with My Apps**, then **Allow**.
 
 After that a change is sent right away and arrives on your other devices by itself. Offline changes are sent later. When the same item changed in
 two places, **the newer change wins**. Unpinning an item unpins it on the other devices (it stays in their history); deleting deletes.
-**Sign out** stops syncing on this PC: everything you pinned stays, here and in your account.
+**Sign out** stops syncing on this PC: everything you pinned stays, here and in your account. The Synced tab becomes empty.
 
 Your data is encrypted in the database with a key for your account. The server holds that key, so whoever runs the server could read it.
 
@@ -104,6 +108,7 @@ AI agents: see [AGENTS.md](AGENTS.md).
 | `src/ClipboardService.cs` | Watches the clipboard, reads/writes text, images and files |
 | `src/HotkeyHook.cs` | Win+V keyboard hook |
 | `src/Store.cs` | History on disk (`index.json` + one file per image) |
+| `src/SyncService.cs`, `src/CopySync.cs` | Sync of pins, and of what is copied |
 | `src/PopupWindow.cs` | The popup: list, tabs, actions, emoji, paste |
 | `src/Emoji.cs` | Color emoji rendering through Direct2D/DirectWrite |
 | `src/Theme.cs` | Light/dark, accent color, icons, Ask Claude launcher |

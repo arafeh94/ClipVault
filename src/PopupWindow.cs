@@ -297,7 +297,7 @@ namespace ClipVault
         readonly RadioButton emojiTab;
         IntPtr hwnd, target;
         string currentTab = AllTab;
-        bool copiedSinceShown; // something new was copied or came from another device: the next Win+V opens on All instead of the last tab
+        bool copiedSinceShown; // something new was copied: the next Win+V opens on All instead of the last tab
         bool emojiBuilt, emojiRendering, pasting;
 
         readonly SettingsPage settingsPage;
@@ -312,7 +312,6 @@ namespace ClipVault
             this.clipboard = clipboard;
             this.sync = sync;
             clipboard.Captured += delegate { copiedSinceShown = true; };
-            sync.Arrived += delegate { copiedSinceShown = true; };
 
             Title = "ClipVault";
             Width = 360;
@@ -351,7 +350,7 @@ namespace ClipVault
             Find<Button>("EmptyCancel").Click += delegate { sync.CancelSignIn(); };
             sync.Changed += () => Dispatcher.BeginInvoke(new Action(() => { if (IsVisible && currentTab == SyncedTab) Rebuild(); }));
 
-            Find<Button>("ClearAll").Click += delegate { store.ClearUnpinned(); };
+            Find<Button>("ClearAll").Click += delegate { if (currentTab == SyncedTab) store.ClearCopies(); else store.ClearUnpinned(); }; // only what this tab is about
             settingsPage = new SettingsPage(store, sync);
             settingsHost = Find<ContentControl>("SettingsHost");
             settingsHost.Content = settingsPage.Root;
@@ -491,18 +490,19 @@ namespace ClipVault
                     const int limit = 200000;
                     if (text.Length > limit) text = text.Substring(0, limit) + "\n\n\u2026 (showing the first " + limit.ToString("N0") + " characters)";
                     // Editable; changes are saved to the item when leaving this view or pasting.
-                    bool truncated = text.Length > limit + 100;
+                    // What another device copied isn't stored here, so there is nothing to edit.
+                    bool truncated = text.Length > limit + 100, fixedText = truncated || it.Slot != null;
                     var editor = new TextBox
                     {
                         Text = text, AcceptsReturn = true, AcceptsTab = true, TextWrapping = TextWrapping.Wrap,
                         Height = double.NaN, MinHeight = 120, VerticalContentAlignment = VerticalAlignment.Top,
-                        Background = Brushes.Transparent, Padding = new Thickness(2, 4, 2, 4), IsReadOnly = truncated,
+                        Background = Brushes.Transparent, Padding = new Thickness(2, 4, 2, 4), IsReadOnly = fixedText,
                         ToolTip = truncated ? "Too long to edit here" : null
                     };
                     ToolTipService.SetInitialShowDelay(editor, 1500);
-                    detailEditor = truncated ? null : editor;
+                    detailEditor = fixedText ? null : editor;
                     detailOriginal = text;
-                    if (!truncated) title = "Text \u00B7 edits are saved";
+                    if (!fixedText) title = "Text \u00B7 edits are saved";
                     content = editor;
                     break;
                 case ItemKind.Image:
@@ -1077,7 +1077,7 @@ namespace ClipVault
         void MoveDragged(IDataObject data, string folderId)
         {
             var id = data.GetData(DragFormat) as string;
-            var item = store.Index.Items.FirstOrDefault(i => i.Id == id);
+            var item = store.Everywhere.FirstOrDefault(i => i.Id == id);
             if (item != null) store.MoveToFolder(item, folderId);
         }
 
@@ -1262,9 +1262,9 @@ namespace ClipVault
         void Rebuild()
         {
             // Sync view models with the store.
-            var live = new HashSet<string>(store.Index.Items.Select(i => i.Id));
+            var live = new HashSet<string>(store.Everywhere.Select(i => i.Id));
             foreach (var dead in vms.Keys.Where(k => !live.Contains(k)).ToList()) vms.Remove(dead);
-            foreach (var it in store.Index.Items)
+            foreach (var it in store.Everywhere)
             {
                 if (vms.ContainsKey(it.Id)) continue;
                 var vm = new ItemVM(it, store);
@@ -1281,8 +1281,7 @@ namespace ClipVault
             string q = currentFolder == null ? search.Text.Trim() : "";
             bool searching = q.Length > 0;
             bool synced = currentTab == SyncedTab, signedIn = sync.State == SyncState.SignedIn;
-            var wanted = new List<object>(Listing.Items(store.Index.Items, currentTab, currentFolder, searching, Store.Now)
-                .Where(i => !synced || (signedIn && !sync.IsTooBig(i)))
+            var wanted = new List<object>((synced ? Listing.Copies(store) : Listing.Items(store.Index.Items, currentTab, currentFolder, searching))
                 .Select(i => vms[i.Id])
                 .Where(vm => vm.Matches(q)));
 
@@ -1291,7 +1290,7 @@ namespace ClipVault
             foreach (var dead in folderVms.Keys.Where(k => !liveFolders.Contains(k)).ToList()) folderVms.Remove(dead);
             foreach (var f in store.Index.Folders) if (!folderVms.ContainsKey(f.Id)) folderVms[f.Id] = new FolderVM(f);
             foreach (var fvm in folderVms.Values) fvm.Refresh(CountIn(fvm.Folder.Id));
-            if (!searching && !synced) // Synced shows what is in the folders itself
+            if (!searching && !synced) // nothing there is in a folder
             {
                 var subs = store.Index.Folders.Where(f => f.ParentId == currentFolder && (currentFolder != null || InThisTab(f)))
                     .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).Select(f => (object)folderVms[f.Id]).ToList();
@@ -1330,7 +1329,7 @@ namespace ClipVault
                 : ask ? (signingIn ? "Continue in My Apps" : sync.About)
                 : q.Length > 0 ? "No matches for \u201C" + q + "\u201D."
                 : currentTab == AllTab ? "Nothing here yet.\nCopy something with Ctrl+C and it will show up here."
-                : synced ? "Nothing synced yet.\nPin something here or on another device and it will show up here."
+                : synced ? "What you copy on your other devices shows up here."
                 : store.Index.Tags.Contains(currentTab) ? "Nothing tagged " + currentTab + " yet.\nUse the pin button on an item and choose \u201C" + currentTab + "\u201D."
                 : "Nothing here yet.";
         }

@@ -47,7 +47,7 @@
                 </StackPanel>
             </Border>
 
-            <!-- Sync: pinned text, tags and folders, through My Apps. One panel at a time, see SettingsPage.RefreshSync. -->
+            <!-- Sync: what is copied, pins, tags and folders, through My Apps. One panel at a time, see SettingsPage.RefreshSync. -->
             <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="12,10" Margin="0,6,0,0">
                 <StackPanel>
                     <TextBlock Text="Sync" />
@@ -84,6 +84,7 @@
                             <Ellipse x:Name="SyncDot" Width="8" Height="8" Margin="0,1,8,0" />
                             <TextBlock x:Name="SyncStatus" FontSize="13" Foreground="{DynamicResource Fg2Brush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                         </DockPanel>
+                        <CheckBox x:Name="SyncCopies" Content="Sync what I copy" Margin="0,12,0,4" />
                         <WrapPanel x:Name="SyncButtons" Margin="0,8,0,0">
                             <Button x:Name="SyncSignOut" Style="{DynamicResource TextButton}" Content="Sign out" Margin="0,0,6,0" />
                             <Button x:Name="SyncOpen" Style="{DynamicResource TextButton}" Content="Open My Apps" Margin="0,0,6,0" />

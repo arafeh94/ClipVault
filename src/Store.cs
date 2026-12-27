@@ -30,8 +30,7 @@ namespace ClipVault
         [DataMember] public string Note;           // why it was kept, or null; only pinned items show it (kept while unpinned, back on the next pin)
         [DataMember] public string FolderId;       // null = not in a folder; items in folders are always pinned
         [DataMember] public long Updated;          // UTC ticks of the last change that matters for sync (pin, edit, tag, folder)
-        [DataMember] public long PinnedAt;         // UTC ticks when it was pinned, or came here pinned. Not synced; an edit doesn't change it
-        [DataMember] public long Arrived;          // UTC ticks when this pin came from another device, or 0. Only this PC knows it: it is never synced
+        [DataMember(EmitDefaultValue = false)] public string Slot; // only in CopyBook.Items: its id in the account. Created is when it was copied there, Updated the same as that device said it
     }
 
     /// <summary>A user folder for pinned items. Folders can contain folders (ParentId).</summary>
@@ -82,10 +81,11 @@ namespace ClipVault
         [DataMember] public List<string> RecentEmoji = new List<string>();
         [DataMember] public bool SyncEnded;         // this PC was signed out from another device
         [DataMember] public bool PicturesSync;      // the pictures that versions before 1.9 passed over were asked for
-        [DataMember] public bool ArrivalsShown;    // the pictures that came before 1.10 were put on top once
+        [DataMember] public bool CopiesSync;       // what the other devices copied before this PC had 1.11 was asked for
+        [DataMember] public bool SyncCopies = true; // send what is copied here to the other devices
 
         [OnDeserializing]
-        void Defaults(StreamingContext c) { MaxItems = 500; StartWithWindows = true; UiScale = 1.0; RecentEmoji = new List<string>(); }
+        void Defaults(StreamingContext c) { MaxItems = 500; StartWithWindows = true; SyncCopies = true; UiScale = 1.0; RecentEmoji = new List<string>(); }
     }
 
     /// <summary>Clipboard history on disk: index.json plus one data file per image / large text.</summary>
@@ -96,6 +96,7 @@ namespace ClipVault
         public readonly string ItemsDir;
         public StoreIndex Index = new StoreIndex();
         public Settings Settings = new Settings();
+        public CopyBook Copies = new CopyBook();
 
         public event Action Changed;
         /// <summary>Raised when tags are added, removed or get a new icon (the tab bar redraws).</summary>
@@ -166,7 +167,12 @@ namespace ClipVault
             foreach (var i in Index.Items) if (i.FolderId != null && !folderIds.Contains(i.FolderId)) i.FolderId = null;
             foreach (var f in Index.Folders) if (f.ParentId != null && !folderIds.Contains(f.ParentId)) f.ParentId = null;
             Index.Items.RemoveAll(i => i == null || i.Id == null);
-            foreach (var i in Index.Items) if (i.Pinned && i.PinnedAt == 0) i.PinnedAt = i.Updated > 0 ? i.Updated : i.Created; // from before 1.10
+            Copies = Read<CopyBook>(Path.Combine(Root, "copies.json")) ?? new CopyBook();
+            if (Copies.Before == null) Copies.Before = new List<string>();
+            if (Copies.Sent == null) Copies.Sent = new List<SentCopy>();
+            if (Copies.Items == null) Copies.Items = new List<ClipItem>();
+            Copies.Sent.RemoveAll(s => s == null);
+            Copies.Items.RemoveAll(i => i == null || i.Id == null || i.Slot == null || Index.Items.Any(x => x.Id == i.Id)); // or was just stored when ClipVault stopped
             Settings = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
             if (Settings.RecentEmoji == null) Settings.RecentEmoji = new List<string>();
             // Claude Code never remembers trust for the home folder and would ask every time,
@@ -179,7 +185,12 @@ namespace ClipVault
             if (Settings.UiScale < 0.8 || Settings.UiScale > 2) Settings.UiScale = 1.0;
         }
 
-        public void Save() { Write(Path.Combine(Root, "index.json"), Index); }
+        public void Save()
+        {
+            Write(Path.Combine(Root, "index.json"), Index);
+            if (copyTaken) SaveCopies(); // after the item is safe in the history
+        }
+        public void SaveCopies() { copyTaken = false; Write(Path.Combine(Root, "copies.json"), Copies); }
         public void SaveSettings() { Write(Path.Combine(Root, "settings.json"), Settings); }
 
         public string FilePath(ClipItem item, string ext) { return Path.Combine(ItemsDir, item.Id + ext); }
@@ -269,6 +280,7 @@ namespace ClipVault
 
         public void Delete(ClipItem item)
         {
+            if (item.Slot != null) { Copies.Items.Remove(item); RemoveFiles(item, false); CopiesChanged(); return; } // only hidden here
             if (item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "deleted");
             RemoveFiles(item, true);
             Commit();
@@ -308,18 +320,18 @@ namespace ClipVault
         public void ClearUnpinned()
         {
             foreach (var i in Index.Items.Where(x => !x.Pinned).ToList()) RemoveFiles(i, true);
-            foreach (var i in Index.Items) i.Arrived = 0; // pins that came from another device go back to their own place
             Commit();
         }
 
         public void SetPin(ClipItem item, bool pinned, string tag)
         {
             if (string.IsNullOrWhiteSpace(tag)) tag = null; // "no tag" is always null, never ""
+            item = Take(item);
+            if (item == null) return;
             if (!pinned && item.Pinned && item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "unpinned");
-            if (pinned && !item.Pinned) item.PinnedAt = Now;
             item.Pinned = pinned;
             item.Tag = pinned ? tag : null;
-            if (!pinned) { item.FolderId = null; item.Arrived = 0; } // unpinning takes an item out of its folder and makes it like any other copy
+            if (!pinned) item.FolderId = null; // unpinning takes an item out of its folder
             item.Updated = Now;
             Commit();
         }
@@ -402,8 +414,10 @@ namespace ClipVault
         {
             if (string.IsNullOrEmpty(folderId)) folderId = null;
             if (item.FolderId == folderId && (folderId == null || item.Pinned)) return;
+            item = Take(item);
+            if (item == null) return;
             item.FolderId = folderId;
-            if (folderId != null && !item.Pinned) { item.Pinned = true; item.PinnedAt = Now; }
+            if (folderId != null) item.Pinned = true;
             item.Updated = Now;
             Commit();
         }
@@ -473,17 +487,18 @@ namespace ClipVault
             Index.Tombstones.Add(new Tombstone { Path = path, State = state, At = Now });
         }
 
+        void KeepText(ClipItem item, string text)
+        {
+            item.TextInFile = text.Length > InlineTextLimit;
+            if (item.TextInFile) File.WriteAllText(FilePath(item, ".txt"), text, Encoding.UTF8);
+            item.Text = item.TextInFile ? text.Substring(0, 2000) : text;
+        }
+
         /// <summary>Adds a pinned text item that came from the cloud, keeping its id.</summary>
         public ClipItem AddFromSync(string id, string text, long created)
         {
-            var item = new ClipItem { Id = id, Kind = ItemKind.Text, Created = created, Pinned = true, Hash = "T:" + Sha1(Encoding.Unicode.GetBytes(text)) };
-            if (text.Length > InlineTextLimit)
-            {
-                File.WriteAllText(FilePath(item, ".txt"), text, Encoding.UTF8);
-                item.TextInFile = true;
-                item.Text = text.Substring(0, 2000);
-            }
-            else item.Text = text;
+            var item = new ClipItem { Id = id, Kind = ItemKind.Text, Created = created, Pinned = true, Hash = TextHash(text) };
+            KeepText(item, text);
             Index.Items.Insert(0, item);
             return item;
         }
@@ -502,21 +517,71 @@ namespace ClipVault
             return item;
         }
 
+        // ---------- what other devices copied (the Synced tab) ----------
+
+        bool copyTaken; // one became an ordinary item and isn't written yet
+
+        /// <summary>The history and what other devices copied.</summary>
+        public IEnumerable<ClipItem> Everywhere { get { return Index.Items.Concat(Copies.Items); } }
+
+        void CopiesChanged() { SaveCopies(); if (Changed != null) Changed(); }
+
         /// <summary>
-        /// Once, for the version that began to put what arrives on top: the pictures that came from another device in the last days go there
-        /// too. They are the ones with a .jpg beside them (see PutImageFromSync).
+        /// Called on a background thread: an item for PutCopies, with its files. A picture without data is one that is here already.
         /// </summary>
-        public void ShowEarlierArrivals()
+        public ClipItem PrepareCopy(string slot, string hash, string text, byte[] jpeg, long copied, long said)
         {
-            if (Settings.ArrivalsShown) return;
-            var came = Index.Items.Where(i => i.Kind == ItemKind.Image && i.Pinned && i.Arrived == 0 && File.Exists(FilePath(i, ".jpg")))
-                .Select(i => new { Item = i, At = File.GetLastWriteTimeUtc(FilePath(i, ".jpg")).Ticks }).Where(x => Now - x.At < Listing.ArrivalStays)
-                .OrderByDescending(x => x.At).Take(10).Reverse().ToList();
-            long at = Now;
-            foreach (var x in came) x.Item.Arrived = at++;
-            if (came.Count > 0) Commit();
-            Settings.ArrivalsShown = true;
-            SaveSettings();
+            var item = NewItem(text != null ? ItemKind.Text : ItemKind.Image, hash);
+            item.Slot = slot; item.Created = copied; item.Updated = said;
+            if (text != null) KeepText(item, text);
+            else if (jpeg != null)
+                try
+                {
+                    var size = Pictures.ToPng(jpeg, FilePath(item, ".png"));
+                    item.Width = size.Width; item.Height = size.Height;
+                    File.WriteAllBytes(FilePath(item, ".jpg"), jpeg);
+                }
+                catch { DropCopyFiles(item); throw; }
+            return item;
+        }
+        public void DropCopyFiles(ClipItem item) { RemoveFiles(item, false); }
+
+        /// <summary>Puts what came in the list, each in the place of what its slot had, and keeps the ten newest. The files of the others go.</summary>
+        public void PutCopies(List<ClipItem> came, List<string> gone)
+        {
+            var all = Copies.Items.Where(i => !gone.Contains(i.Slot)).ToList();
+            foreach (var c in came)
+            {
+                var old = all.FirstOrDefault(i => i.Slot == c.Slot);
+                if (old != null && old.Hash == c.Hash) { if (old.Updated != c.Updated) { old.Created = c.Created; old.Updated = c.Updated; } }
+                else { all.Remove(old); if (c.Kind == ItemKind.Text || c.Width > 0) all.Add(c); }
+            }
+            var kept = all.OrderByDescending(i => i.Created).GroupBy(i => i.Hash).Select(g => g.First()).Take(CopySync.Most).ToList(); // the same from two devices is there once
+            foreach (var i in Copies.Items.Concat(came).Where(x => !kept.Contains(x)).ToList()) RemoveFiles(i, false);
+            Copies.Items = kept;
+            CopiesChanged();
+        }
+
+        /// <summary>Empties the Synced tab of this PC.</summary>
+        public void ClearCopies()
+        {
+            foreach (var i in Copies.Items) RemoveFiles(i, false);
+            Copies.Items.Clear();
+            CopiesChanged();
+        }
+
+        /// <summary>Pinning what another device copied stores it: from then on it is an item like the others. The same content in the history is used instead.</summary>
+        ClipItem Take(ClipItem item)
+        {
+            if (item.Slot == null) return item;
+            bool here = Copies.Items.Remove(item);
+            copyTaken = true;
+            var twin = Index.Items.FirstOrDefault(i => i.Hash == item.Hash);
+            if (twin != null) { RemoveFiles(item, false); return twin; }
+            if (!here && (item.Kind == ItemKind.Image || item.TextInFile)) return null; // newer ones pushed it out a moment ago
+            item.Slot = null;
+            Index.Items.Insert(0, item);
+            return item;
         }
 
         /// <summary>Gives a local item the id the cloud already uses for the same text or picture (no duplicate).</summary>

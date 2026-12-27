@@ -36,16 +36,21 @@ sealed class PretendStore
 
 sealed class Pc
 {
-    public Store Store; public SyncService Sync; public readonly PretendStore MyApps; readonly string root; public string Exe = Assembly.GetExecutingAssembly().Location;
-    public Pc(string name, string who) { root = Path.Combine(T.Root, name); MyApps = new PretendStore(name, who); Open(); }
-    public void Open() { T.Ui(() => { Store = new Store(root); Store.Load(); Sync = new SyncService(Store, new CloudOptions { Server = T.Server, MyApps = Exe, MyAppsPipe = MyApps.Pipe }); Sync.Start(); }); }
-    public void Close() { T.Ui(() => Sync.Dispose()); }
+    public Store Store; public SyncService Sync; public readonly PretendStore MyApps; readonly string root; public readonly string Name; public string Exe = Assembly.GetExecutingAssembly().Location;
+    public Pc(string name, string who) { Name = name; root = Path.Combine(T.Root, name); MyApps = new PretendStore(name, who); Open(); }
+    public void Open() { T.Ui(() => { Store = new Store(root); Store.Load(); Sync = new SyncService(Store, new CloudOptions { Server = T.Server, MyApps = Exe, MyAppsPipe = MyApps.Pipe }); T.ManyDevices(); Sync.Start(); Running.Add(this); }); }
+    public void Close() { T.Ui(() => { Running.Remove(this); Sync.Dispose(); }); }
+    /// <summary>Said when a check fails.</summary>
+    public static readonly List<Pc> Running = new List<Pc>();
     public void SignIn() { T.Ui(() => { var go = Sync.SignIn(); }); T.Until(null, () => Sync.State == SyncState.SignedIn); }
     public ClipItem Pin(string text, string tag = null) { ClipItem i = null; T.Ui(() => { i = Store.AddText(text, null, null); Store.SetPin(i, true, tag); }); return i; }
-    public ClipItem PinPicture(int w, int h, System.Drawing.Color c)
+    /// <summary>Copied by hand on this PC: what the clipboard tells ClipVault.</summary>
+    public ClipItem Copy(string text) { ClipItem i = null; T.Ui(() => { i = Store.AddText(text, null, null); Sync.Copied(i); }); return i; }
+    public ClipItem PinPicture(int w, int h, System.Drawing.Color c) { ClipItem i = null; T.Ui(() => { i = Store.AddPreparedImage(Picture(w, h, c)); Store.SetPin(i, true, null); }); return i; }
+    public ClipItem Picture(int w, int h, System.Drawing.Color c)
     {
         byte[] png; using (var b = new System.Drawing.Bitmap(w, h)) using (var ms = new MemoryStream()) { b.SetPixel(3, 3, c); b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); png = ms.ToArray(); }
-        ClipItem i = null; T.Ui(() => { i = Store.AddPreparedImage(Store.PrepareImage(png, w, h)); Store.SetPin(i, true, null); }); return i;
+        return Store.PrepareImage(png, w, h);
     }
     public ClipItem ById(string id) { return Store.Index.Items.FirstOrDefault(i => i.Id == id && i.Pinned); }
     public ClipItem Item(string text) { return Store.Index.Items.FirstOrDefault(i => Store.GetText(i) == text); }
@@ -64,12 +69,14 @@ static class T
 {
     public static string Root, Server, control; static Dispatcher ui; static int passed;
     public static string Control(string path) { using (var w = new WebClient { Encoding = Encoding.UTF8 }) return w.DownloadString(control + path); }
+    /// <summary>The SDK allows eight connections, enough for the one device a program is. Here each pretend device keeps one open.</summary>
+    public static void ManyDevices() { ServicePointManager.FindServicePoint(new Uri(Server)).ConnectionLimit = 60; }
     public static void Ui(Action a) { ui.Invoke(a); }
     static TResult Ask<TResult>(Func<TResult> f) { return ui.Invoke(f); }
     static void Check(string what, bool ok) { if (!ok) throw new Exception("FAILED: " + what); passed++; Console.WriteLine("ok " + what); }
     public static void Until(string what, Func<bool> f, int seconds = 20)
     {
-        var end = DateTime.UtcNow.AddSeconds(seconds); while (!Ask(f)) { if (DateTime.UtcNow > end) throw new Exception("Waited for: " + (what ?? "signing in")); Thread.Sleep(20); } if (what != null) Check(what, true);
+        var end = DateTime.UtcNow.AddSeconds(seconds); while (!Ask(f)) { if (DateTime.UtcNow > end) throw new Exception(Ask(() => string.Join("\n", Pc.Running.Select(p => p.Name + ": " + p.Sync.Status + " " + p.Sync.NotSent + " | " + (Synced(p.Store) + new string(' ', 300)).Substring(0, 300).Trim()).ToArray())) + "\n" + "Waited for: " + (what ?? "signing in")); Thread.Sleep(20); } if (what != null) Check(what, true);
     }
     static void Same(string what, params Pc[] pcs)
     {
@@ -80,79 +87,134 @@ static class T
     [STAThread]
     static int Main(string[] a)
     {
-        Root = a[0]; Server = a[1]; control = a[2]; Log.Folder = Root; ServicePointManager.DefaultConnectionLimit = 20; var code = 1;
+        Root = a[0]; Server = a[1]; control = a[2]; if (Server == "clipboard") { var to = new StreamWriter(control) { AutoFlush = true }; Console.SetOut(to); } Log.Folder = Root; ServicePointManager.DefaultConnectionLimit = 20; var code = 1;
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown }; ui = app.Dispatcher;
         using (var s = typeof(Store).Assembly.GetManifestResourceStream("Styles.xaml")) app.Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Load(s)); Theme.Apply();
         new Thread(() =>
         {
-            try { Run(); if (a.Length > 3) { Panel(a[3]); Shots(a[3]); } Console.WriteLine(passed + " checks pass"); code = 0; } catch (Exception e) { Console.WriteLine(e); }
+            try { if (a[1] == "clipboard") RealClipboard(); else Run(); if (a.Length > 3) { Panel(a[3]); Shots(a[3]); } Console.WriteLine(passed + " checks pass"); code = 0; } catch (Exception e) { Console.WriteLine(e); }
             app.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
         }) { IsBackground = true }.Start();
         app.Run(); return code;
     }
 
-    static bool NothingArrived(Pc p) { return Ask(() => p.Store.Index.Items.All(i => i.Arrived == 0)); }
-    static string Show(IEnumerable<ClipItem> items, string tab = Listing.All, string folder = null, bool searching = false, long now = 0)
+    static string Show(IEnumerable<ClipItem> items, string tab = Listing.All, string folder = null, bool searching = false)
     {
-        return string.Join(", ", Listing.Items(items, tab, folder, searching, now == 0 ? Store.Now : now).Select(i => i.Text ?? i.Id).ToArray());
+        return string.Join(", ", Listing.Items(items, tab, folder, searching).Select(i => i.Text ?? i.Id).ToArray());
     }
 
     /// <summary>What a tab shows, without a window or a server.</summary>
     static void Lists()
     {
         long now = Store.Now, day = TimeSpan.FromDays(1).Ticks;
-        Func<string, long, ClipItem> copy = (t, at) => new ClipItem { Id = t, Text = t, Created = now + at };
+        Func<string, long, ClipItem> copy = (t, at) => new ClipItem { Id = t, Text = t, Hash = t, Created = now + at };
         Func<string, long, ClipItem> pin = (t, at) => { var i = copy(t, at); i.Pinned = true; return i; };
-        var own = pin("own pin", -1); var came = pin("came", -90 * day); came.Arrived = now - 10; came.Tag = "Work"; came.FolderId = "f"; var photo = pin("photo", -80 * day); photo.Kind = ItemKind.Image; photo.Arrived = now - 5;
-        var file = copy("file", -3); file.Kind = ItemKind.Files; var tagged = pin("tagged", -2); tagged.Tag = "Work"; var older = pin("in it", -5 * day); older.FolderId = "f";
-        var all = new List<ClipItem> { own, came, copy("before", -20), tagged, older, photo, file, copy("last week", -8 * day) };
-        Check("All: what came is on top by when it came, own pins stay after the history", Show(all, now: now) == "file, photo, came, before, last week, own pin");
-        Check("Text and Images too, Files has none", Show(all, Listing.Text, now: now) == "came, before, last week, own pin" && Show(all, Listing.Images, now: now) == "photo" && Show(all, Listing.Files, now: now) == "file");
-        Check("a tag's tab and a folder stay as they were", Show(all, "Work", now: now) == "tagged" && Show(all, "Work", "f", now: now) == "came" && Show(all, Listing.All, "f", now: now) == "in it");
-        Check("search finds everything once", Show(all, searching: true, now: now) == "file, photo, came, before, last week, own pin, tagged, in it");
-        own.PinnedAt = now - 30; came.PinnedAt = now - 10; photo.PinnedAt = now - 5; tagged.PinnedAt = now - 40; older.PinnedAt = now - 50; var filed = pin("pinned file", -1); filed.Kind = ItemKind.Files;
-        Check("Synced: every pinned text and picture, the last pinned on top", Show(all.Concat(new[] { filed }), Listing.Synced, now: now) == "photo, came, own pin, tagged, in it");
-        all.Add(copy("newer", 5)); Check("a newer copy goes above it", Show(all, now: now + 10).StartsWith("newer, file, photo, came, before"));
-        came.Created = now + 20; Check("copying it again brings it up", Show(all, now: now + 30).StartsWith("came, newer")); came.Created = now - 90 * day;
-        Check("after a week it is only a pin", Show(all, now: now - 10 + 7 * day - 1).Contains("came") && Show(all, now: now + 7 * day) == "newer, file, before, last week, own pin, photo");
+        var photo = pin("photo", -80 * day); photo.Kind = ItemKind.Image; var file = copy("file", -3); file.Kind = ItemKind.Files; var tagged = pin("tagged", -2); tagged.Tag = "Work"; var inside = pin("in it", -5 * day); inside.FolderId = "f";
+        var all = new List<ClipItem> { pin("own pin", -1), copy("before", -20), tagged, inside, photo, file, copy("last week", -8 * day) };
+        Check("All: the history, then the pins", Show(all) == "file, before, last week, own pin, photo");
+        Check("Text, Images and Files", Show(all, Listing.Text) == "before, last week, own pin" && Show(all, Listing.Images) == "photo" && Show(all, Listing.Files) == "file");
+        Check("a tag's tab and a folder", Show(all, "Work") == "tagged" && Show(all, Listing.All, "f") == "in it"); Check("search finds everything once", Show(all, searching: true) == "file, before, last week, own pin, tagged, in it, photo");
     }
 
-    /// <summary>The history of an older version, and the pictures that had come to it.</summary>
+    /// <summary>The history of an older version, with pictures that had come to it.</summary>
     static void Older()
     {
         var root = Path.Combine(Root, "older"); var s = new Store(root); long now = Store.Now;
-        File.WriteAllText(Path.Combine(root, "index.json"), "{\"Items\":[{\"Id\":\"c\",\"Kind\":0,\"Created\":" + (now - 10) + ",\"Pinned\":false,\"Hash\":\"T:1\",\"Text\":\"copy\"}," +
-            string.Join(",", new[] { "own", "second", "first", "long-ago" }.Select(id => "{\"Id\":\"" + id + "\",\"Kind\":1,\"Created\":7,\"Pinned\":true,\"Hash\":\"I:" + id + "\",\"Note\":\"why\",\"Updated\":8}").ToArray()) + "],\"Tags\":[\"Work\"],\"Folders\":[]}");
-        Action<string, double> jpg = (id, days) => { var f = Path.Combine(root, "items", id + ".jpg"); File.WriteAllText(f, "x"); File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-days)); };
-        jpg("first", 2); jpg("second", 1); jpg("long-ago", 8); s.Load();
-        Check("an older history opens whole", s.Index.Items.Count == 5 && s.Index.Tags.Count == 1 && s.Index.Items.All(i => i.Arrived == 0) && s.Index.Items[1].Note == "why" && s.Index.Items[1].Updated == 8 && s.Index.Items[1].PinnedAt == 8);
-        s.ShowEarlierArrivals(); s = new Store(root); s.Load();
-        Check("pictures that came lately are on top once, the last one first", Show(s.Index.Items) == "second, first, copy, own, long-ago" && s.Index.Items[1].Updated == 8);
-        s.ClearUnpinned(); s.ShowEarlierArrivals(); Check("and not again", s.Index.Items.Count == 4 && s.Index.Items.All(i => i.Arrived == 0));
+        File.WriteAllText(Path.Combine(root, "index.json"), "{\"Items\":[{\"Id\":\"copy\",\"Kind\":0,\"Created\":" + (now - 10) + ",\"Pinned\":false,\"Hash\":\"T:1\",\"Text\":\"copy\"}," +
+            string.Join(",", new[] { "own", "came", "let-go" }.Select((id, n) => "{\"Id\":\"" + id + "\",\"Kind\":1,\"Created\":" + (9 - n) + ",\"Pinned\":" + (id == "let-go" ? "false" : "true") + ",\"Hash\":\"I:" + id + "\",\"Note\":\"why\",\"Updated\":8,\"PinnedAt\":" + now + ",\"Arrived\":" + (id == "came" ? now : 0) + "}").ToArray()) + "],\"Tags\":[\"Work\"],\"Folders\":[]}");
+        File.WriteAllText(Path.Combine(root, "settings.json"), "{\"MaxItems\":500,\"ArrivalsShown\":true,\"PicturesSync\":true}"); foreach (var id in new[] { "came", "let-go" }) foreach (var ext in new[] { ".png", ".jpg" }) File.WriteAllText(Path.Combine(root, "items", id + ext), "x");
+        s.Load(); Check("an older history opens whole", s.Index.Items.Count == 4 && s.Index.Tags.Count == 1 && s.Index.Items[1].Note == "why" && s.Index.Items[1].Updated == 8 && s.Settings.SyncCopies && !s.Settings.CopiesSync);
+        Check("what had come is where its copy time puts it, nothing is on top", Show(s.Index.Items) == "copy, let-go, own, came" && Synced(s) == ""); s.Save(); s = new Store(root); s.Load(); Check("and it stays, with its files", s.Index.Items.Count == 4 && Directory.GetFiles(s.ItemsDir).Length == 4);
     }
 
-    /// <summary>What b gets from a while both are signed in.</summary>
-    static void Arrivals(Pc a, Pc b)
+    /// <summary>What b gets from a while both are signed in: pins are only with the pins.</summary>
+    static void Pins(Pc a, Pc b)
     {
-        long day = TimeSpan.FromDays(1).Ticks; ClipItem sent = null; Func<string, ClipItem> there = t => b.Item(t); Func<string> top = () => Show(b.Store.Index.Items.Where(i => Listing.JustArrived(i, Store.Now) || !i.Pinned));
-        Ui(() => { a.Store.ClearUnpinned(); b.Store.ClearUnpinned(); b.Store.AddText("copied here", null, null); });
-        Check("Clear all ends it for what came before", NothingArrived(a) && NothingArrived(b));
-        Ui(() => { var f = a.Store.AddFolder("Letters", null, "Work"); sent = a.Store.AddText("sent", null, null); sent.Created = Store.Now - 90 * day; a.Store.SetPin(sent, true, "Work"); a.Store.MoveToFolder(sent, f.Id); });
-        Until("a pin with a tag and a folder arrives", () => b.Has("sent") && there("sent").FolderId != null && there("sent").Tag != null); Check("and is on top, though it was copied long ago", Ask(top) == "sent, copied here" && Ask(() => there("sent").Created == sent.Created));
-        Check("not where it was pinned", NothingArrived(a)); Check("first on Synced in both places", Ask(() => Show(a.Store.Index.Items, Listing.Synced).StartsWith("sent, ") && Show(b.Store.Index.Items, Listing.Synced).StartsWith("sent, ")));
-        Ui(() => b.Store.AddText("newer", null, null)); long came = Ask(() => there("sent").Arrived); Ui(() => a.Store.SetNote(sent, "a note")); Until("a note on it arrives", () => there("sent").Note == "a note");
-        Ui(() => a.Store.SetNote(a.Item("from the pc"), "again")); Until(null, () => b.Item("from the pc").Note == "again"); Check("Synced keeps its order after an edit", Ask(() => Show(a.Store.Index.Items, Listing.Synced).StartsWith("sent, ") && Show(b.Store.Index.Items, Listing.Synced).StartsWith("sent, ")));
-        Ui(() => a.Store.SetNote(a.Item("from the pc"), "why I kept it")); Until(null, () => b.Item("from the pc").Note == "why I kept it");
-        Check("and doesn't bring it up again", Ask(() => there("sent").Arrived) == came && Ask(top) == "newer, sent, copied here");
-        Ui(() => b.Store.SetNote(there("sent"), "seen")); Until("an answer goes back", () => sent.Note == "seen"); Check("without when it came", NothingArrived(a));
-        Ui(() => { var x = a.Store.AddText("old pin", null, null); a.Store.SetPin(x, true, null); x.Updated -= 8 * day; var y = a.Store.AddText("clock ahead", null, null); y.Created += day; a.Store.SetPin(y, true, null); });
-        Until("an old pin and one from a clock that is ahead", () => b.Has("old pin") && b.Has("clock ahead")); Check("the old one isn't news", Ask(() => there("old pin").Arrived) == 0);
-        Ui(() => b.Store.AddText("copied after", null, null)); Check("a copy still goes above the other", Ask(top) == "copied after, clock ahead, newer, sent, copied here");
-        Ui(() => b.Store.AddText("both", null, null)); Ui(() => b.Store.AddText("last", null, null)); a.Pin("both"); Until("what was only copied here becomes that pin", () => b.Has("both")); Check("on top, once", Ask(top).StartsWith("both, last, copied after") && Ask(() => b.Store.Index.Items.Count(i => i.Text == "both")) == 1);
-        var before = Ask(top); b.Close(); b.Open(); Check("the same after a restart", Ask(top) == before); Until(null, () => b.Quiet);
-        Ui(() => { a.Store.SetPin(a.Item("both"), false, null); }); Until("unpinned there, it is a copy like others", () => !b.Has("both") && there("both").Arrived == 0);
-        Ui(() => b.Store.ClearUnpinned()); Check("Clear all keeps the pins and ends it", NothingArrived(b) && Ask(() => b.Has("sent") && there("both") == null)); Thread.Sleep(700); Same("and changes nothing elsewhere", a, b);
-        Ui(() => { foreach (var t in new[] { "old pin", "clock ahead" }) a.Store.Delete(a.Item(t)); a.Store.DeleteFolder(a.Store.Index.Folders.First(f => f.Name == "Letters")); }); Until("tidied up", () => !b.Has("sent") && !b.Has("old pin") && !b.Has("clock ahead"));
+        long day = TimeSpan.FromDays(1).Ticks; ClipItem sent = null; Func<string> top = () => Show(b.Store.Index.Items.Where(i => !i.Pinned));
+        Ui(() => { a.Store.ClearUnpinned(); b.Store.ClearUnpinned(); b.Store.AddText("copied here", null, null); var f = a.Store.AddFolder("Letters", null, "Work"); sent = a.Store.AddText("sent", null, null); sent.Created = Store.Now - 90 * day; a.Store.SetPin(sent, true, "Work"); a.Store.MoveToFolder(sent, f.Id); });
+        a.Pin("sent too"); Until("a pin with a tag and a folder arrives", () => b.Has("sent too") && b.Has("sent") && b.Item("sent").FolderId != null && b.Item("sent").Tag != null);
+        Check("pins come after the history, by when they were copied", Ask(() => Show(b.Store.Index.Items).StartsWith("copied here, sent too, ") && b.Item("sent").Created == sent.Created)); Check("and are not on Synced", Ask(() => Synced(a.Store) + Synced(b.Store)) == "");
+        Ui(() => { b.Store.AddText("both", null, null); b.Store.AddText("last", null, null); }); a.Pin("both"); Until("what was only copied here becomes that pin", () => b.Has("both")); Check("once", Ask(top) == "last, copied here" && Ask(() => b.Store.Index.Items.Count(i => i.Text == "both")) == 1);
+        Ui(() => a.Store.SetPin(a.Item("both"), false, null)); Until("unpinned there, it is a copy like others", () => !b.Has("both")); Check("where it was copied", Ask(top) == "last, both, copied here");
+        Ui(() => b.Store.ClearUnpinned()); Check("Clear all keeps the pins", Ask(() => b.Has("sent") && b.Item("both") == null)); Thread.Sleep(700); Same("and changes nothing elsewhere", a, b);
+        Ui(() => { a.Store.Delete(a.Item("sent too")); a.Store.DeleteFolder(a.Store.Index.Folders.First(f => f.Name == "Letters")); }); Until("tidied up", () => !b.Has("sent") && !b.Has("sent too"));
+    }
+
+    static string Synced(Store s) { return string.Join(", ", Listing.Copies(s).Select(i => i.Text ?? "[" + i.Width + "]").ToArray()); }
+
+    /// <summary>What is copied on one device goes to the Synced tab of the others.</summary>
+    static void Copies()
+    {
+        var a = new Pc("copy-a", "cat"); var b = new Pc("copy-b", "cat"); Func<Pc, string> on = p => Ask(() => Synced(p.Store)); Func<Pc, int> files = p => Directory.GetFiles(Path.Combine(T.Root, p.Name, "items")).Length;
+        a.Copy("before signing in"); Thread.Sleep(600); a.SignIn(); b.SignIn(); Until(null, () => a.Quiet && b.Quiet); Check("old copies are not sent", on(b) == "");
+        // A device seen from the wire
+        var wire = new List<CloudChange>(); var raw = new Cloud(new CloudOptions { Package = "com.arafeh.clipvault", Folder = Path.Combine(Root, "raw"), Server = Server, MyApps = Assembly.GetExecutingAssembly().Location, MyAppsPipe = new PretendStore("raw", "cat").Pipe });
+        raw.Changed += l => { lock (wire) wire.AddRange(l); }; ManyDevices(); raw.Start(); raw.SignIn().Wait(); Func<Func<CloudChange, bool>, int> seen = f => { lock (wire) return wire.Count(f); }; Action<string, string> put = (id, text) => raw.Save(id, text);
+        Func<string, string, long, string> doc = (type, rest, at) => "{\"kind\":\"copy\",\"type\":\"" + type + "\"," + rest + ",\"copied\":" + at + "}";
+
+        var from = DateTime.UtcNow; a.Copy("one"); Until("a copied text is on Synced on the other PC", () => Synced(b.Store) == "one", 5); Console.WriteLine("   it took " + (int)(DateTime.UtcNow - from).TotalMilliseconds + " ms");
+        Check("not in its history, not on Synced here, not pinned", Ask(() => b.Item("one") == null && Synced(a.Store) == "" && a.Item("one") != null && !a.Has("one")));
+        Until(null, () => seen(c => true) == 1); string me = Ask(() => a.Store.Copies.Sender); Check("in the agreed form", System.Text.RegularExpressions.Regex.IsMatch(me, "^[0-9a-f]{8}$") && wire[0].Id == "c:" + me + ":0" && wire[0].Text == "{\"kind\":\"copy\",\"copied\":" + Ask(() => a.Item("one").Created) + ",\"type\":\"text\",\"text\":\"one\"}");
+        b.Copy("two \u0645\u0631\u062d\u0628\u0627"); Until("and the other way", () => Synced(a.Store) == "two \u0645\u0631\u062d\u0628\u0627"); Check("each has only the other's", on(b) == "one");
+        var red = System.Drawing.Color.Red; ClipItem pic = null; Ui(() => { pic = a.Store.AddPreparedImage(a.Picture(3200, 1000, red)); var w = System.Diagnostics.Stopwatch.StartNew(); a.Sync.Copied(pic); Check("noting a copied picture takes no time", w.ElapsedMilliseconds < 20); });
+        Until("a copied picture arrives, small", () => Synced(b.Store) == "[1600], one"); Check("with its files, the original stays", files(b) == 2 && Ask(() => { using (var o = System.Drawing.Image.FromFile(a.Store.FilePath(pic, ".png"))) return o.Width == 3200; }));
+        Until(null, () => seen(c => c.Id == "c:" + me + ":1") == 1); Check("in the agreed form too", wire.Last().Text.Contains("\"type\":\"image\"") && wire.Last().Text.Contains("\"hash\":\"" + pic.Hash.Substring(2).ToLowerInvariant() + "\"") && !wire.Last().Text.Contains("\"text\":"));
+        ClipItem file = null; Ui(() => { file = a.Store.AddFiles(new[] { "C:\\nothing.txt" }); a.Sync.Copied(file); }); a.Copy(new string('\u0645', 300000)); a.Copy(new string('y', 100000)); Until("a long text arrives", () => b.Store.Copies.Items.Count == 3 && b.Store.GetText(b.Store.Copies.Items[0]).Length == 100000); Check("files and what is too big don't", Ask(() => a.Store.Copies.Sent.Count == 3));
+
+        int sent = seen(c => true); a.Copy("again"); a.Copy("again"); Until(null, () => Synced(b.Store).StartsWith("again, ")); a.Copy("again"); Thread.Sleep(900); Check("twice in a moment is sent once", seen(c => true) == sent + 1);
+        a.Copy("one"); Until("copied again later it goes up", () => Synced(b.Store).StartsWith("one, again, ") && b.Store.Copies.Items.Count == 4); Until(null, () => seen(c => c.Id == "c:" + me + ":0") == 2);
+        Ui(() => b.Store.AddText("in the history", null, null)); Check("the history is only what was copied here", Ask(() => Show(b.Store.Index.Items)) == "in the history, two \u0645\u0631\u062d\u0628\u0627");
+
+        // Quick copies, the eleventh, a third device
+        sent = seen(c => true); Ui(() => { for (var i = 1; i <= 5; i++) a.Copy("quick " + i); }); Until("quick copies arrive in order", () => Synced(b.Store).StartsWith("quick 5, quick 4, quick 3, quick 2, quick 1, one, again, "));
+        a.Copy("tenth"); Until(null, () => Synced(b.Store).StartsWith("tenth, ")); Check("ten are there", Ask(() => b.Store.Copies.Items.Count) == 10); a.Copy("eleventh"); Until("the eleventh takes the place of the oldest", () => Synced(b.Store).StartsWith("eleventh, tenth, ") && b.Store.Copies.Items.Count == 10 && !Synced(b.Store).Contains("[1600]"));
+        Check("whose files are gone", files(b) == 1); a.Copy("twelfth"); Until(null, () => Synced(b.Store).StartsWith("twelfth, ")); Check("the long text's too", files(b) == 0); Until(null, () => a.Quiet); Check("at most ten in the account", Ask(() => a.Store.Copies.Sent.Select(s => s.Slot).Distinct().Count()) == 10);
+        var d = new Pc("copy-c", "cat"); d.SignIn(); Until("a third PC gets the ten newest of both", () => Synced(d.Store) == Synced(b.Store)); d.Copy("from the third"); Until("and sends to both", () => Synced(a.Store).StartsWith("from the third, two ") && Synced(b.Store).StartsWith("from the third, twelfth, ") && b.Store.Copies.Items.Count == 10);
+        d.Copy("twelfth"); Until("the same from two devices is there once", () => Synced(b.Store).StartsWith("twelfth, from the third, eleventh, "));
+
+        // Broken things, a clock that is ahead, a device that isn't used any more
+        var had = on(a); long now = Store.Now; put("c:0badbad0:0", "not json"); put("c:0badbad0:1", "[]"); put("c:0badbad0:2", doc("film", "\"text\":\"x\"", now)); put("c:0badbad0:3", doc("text", "\"text\":7", now)); put("c:0badbad0:4", doc("image", "\"data\":\"AAAA\",\"hash\":\"ab\"", now)); put("c:0badbad0:5", doc("image", "\"data\":\"?\",\"hash\":\"ab\"", now));
+        put("c:0badbad0:6", "{\"kind\":\"copy\",\"type\":\"text\",\"text\":\"x\"}"); put("c:0badbad0:7", "{\"kind\":\"copy\",\"type\":\"text\",\"text\":\"x\",\"copied\":\"soon\"}"); put("c:0badbad0:8", "{\"kind\":\"later\"}"); put("c:0badbad0:10", doc("text", "\"text\":\"x\"", now)); put("c:WRONG:0", doc("text", "\"text\":\"x\"", now));
+        put("c:0badbad0:9", doc("text", "\"text\":\"clock ahead\"", now + TimeSpan.FromDays(3).Ticks)); Until("broken things are passed over", () => Synced(a.Store) == "clock ahead, " + had); d.Copy("after it"); Until("a clock that is ahead doesn't stay on top", () => Synced(a.Store).StartsWith("after it, clock ahead, "));
+        put("c:01d01d01:0", doc("text", "\"text\":\"forgotten\"", now - TimeSpan.FromDays(31).Ticks)); Until("what is over 30 days old is removed from the account", () => seen(c => c.Id == "c:01d01d01:0" && c.Deleted) > 0); Check("and not shown", !on(a).Contains("forgotten"));
+        raw.Delete("c:0badbad0:9"); Until("what a device takes back goes", () => !Synced(a.Store).Contains("clock ahead"));
+
+        // Pinning, deleting, clearing
+        Action<string> pin = t => Ui(() => b.Store.SetPin(Listing.Copies(b.Store).First(i => i.Text == t), true, null)); pin("tenth"); Check("pinning stores it and it leaves Synced", Ask(() => b.Has("tenth")) && !on(b).Contains("tenth")); Until("it becomes a pin where it was copied", () => a.Has("tenth") && d.Has("tenth"));
+        Check("and is not on Synced there either", !on(d).Contains("tenth")); Same("the same pins", a, b, d); a.Copy("tenth"); Thread.Sleep(1200); Check("copied again, it is still only a pin", !on(b).Contains("tenth"));
+        ClipItem small = null; Ui(() => { small = a.Store.AddPreparedImage(a.Picture(40, 30, red)); a.Sync.Copied(small); }); Until(null, () => Synced(b.Store).StartsWith("[40], ")); Ui(() => { var f = b.Store.AddFolder("Kept", null, null); b.Store.MoveToFolder(Listing.Copies(b.Store).First(), f.Id); }); Until("a picture put in a folder is stored too", () => a.ById(small.Id) != null || a.Store.Index.Items.Any(i => i.Hash == small.Hash && i.Pinned && i.FolderId != null)); Same("the same with it", a, b, d); Check("once", Ask(() => a.Store.Index.Items.Count(i => i.Hash == small.Hash)) == 1);
+        b.Copy("eleventh"); pin("eleventh"); Check("pinning what is in the history too pins that", Ask(() => b.Store.Index.Items.Count(i => i.Text == "eleventh" && i.Pinned)) == 1); Ui(() => b.Store.Delete(b.Store.Copies.Items.First(i => i.Text == "quick 5"))); Thread.Sleep(700); Check("deleting hides it only here", !on(b).Contains("quick 5") && on(d).Contains("quick 5") && Ask(() => a.Item("quick 5") != null));
+        Ui(() => b.Store.ClearUnpinned()); Check("Clear all of the history leaves Synced", on(b) != ""); had = on(b); b.Close(); b.Open(); Check("the same after a restart", on(b) == had); Until(null, () => b.Quiet); Check("and after hearing from the server", on(b) == had); Ui(() => b.Store.ClearCopies()); Check("clearing Synced empties it here", on(b) == "" && on(d) != "");
+
+        // Away, and closed at once
+        Control("/down"); Until(null, () => a.Sync.Status == CloudStatus.Offline && b.Sync.Status == CloudStatus.Offline, 40); for (var i = 1; i <= 12; i++) a.Copy("away " + i); Thread.Sleep(900); a.Copy("just before closing"); a.Close(); a.Open(); Control("/up");
+        Until("what fits the newest ten is sent later, also after a restart", () => Synced(b.Store) == "just before closing, " + string.Join(", ", Enumerable.Range(4, 9).Reverse().Select(i => "away " + i).ToArray()), 60); Until(null, () => a.Quiet);
+
+        // The switch
+        me = Ask(() => a.Store.Copies.Sender); Ui(() => a.Sync.SyncCopies(false)); Until("switched off, its copies go from the others", () => Synced(b.Store) == ""); Until("and from the account", () => seen(c => c.Deleted && c.Id.StartsWith("c:" + me)) >= 10); sent = seen(c => true); a.Copy("not sent"); Thread.Sleep(900); Check("nothing more is sent", seen(c => true) == sent);
+        b.Copy("still received"); Until("it still receives", () => Synced(a.Store).StartsWith("still received, ")); a.Close(); a.Open(); Check("the switch stays off", !Ask(() => a.Store.Settings.SyncCopies)); Ui(() => a.Sync.SyncCopies(true)); a.Copy("on again"); Until("and on again", () => Synced(b.Store).StartsWith("on again"));
+
+        // Signing out
+        Ui(() => { var go = a.Sync.SignOut(); }); Until("signing out empties Synced", () => a.Sync.State == SyncState.SignedOut && a.Store.Copies.Items.Count == 0 && a.Store.Copies.Sender == null); Check("the history stays", Ask(() => a.Item("on again") != null)); a.Copy("signed out"); Thread.Sleep(600); a.SignIn(); Until("signed in again it has the others' copies", () => Synced(a.Store).StartsWith("still received, "));
+        Until("not its own of before, which go from the account", () => seen(c => c.Deleted && c.Id == "c:" + me + ":0") >= 2); Check("nor on Synced", !on(a).Contains("on again")); a.Copy("someone new"); Until("it sends as someone new", () => Synced(b.Store).StartsWith("someone new")); Check("with another name", Ask(() => a.Store.Copies.Sender) != me);
+        // An update from a version that passed over copies
+        b.Close(); Ui(() => { b.Store.ClearCopies(); b.Store.Settings.CopiesSync = false; b.Store.SaveSettings(); }); b.Open(); Until("after updating it gets what was copied before", () => Synced(b.Store).StartsWith("someone new, "));
+        raw.Dispose(); a.Close(); b.Close(); d.Close();
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr o, int what, StringBuilder to, int size, out int needs);
+
+    /// <summary>What counts as copied, with a real clipboard: that of a window station of its own (see run.py), never the one of whoever uses this PC.</summary>
+    static void RealClipboard()
+    {
+        var name = new StringBuilder(200); int n; GetUserObjectInformation(GetProcessWindowStation(), 2, name, 400, out n); if (name.Length == 0 || name.ToString() == "WinSta0") throw new Exception("This is the clipboard of the person here");
+        var got = new List<ClipItem>(); Store s = null; ClipboardService clip = null; Ui(() => { s = new Store(Path.Combine(Root, "clipboard")); s.Load(); clip = new ClipboardService(s); clip.Captured += i => got.Add(i); clip.Start(); });
+        Action<string, string, byte[]> app = (text, format, data) => { var t = new Thread(() => { var o = new DataObject(); o.SetText(text); if (format != null) o.SetData(format, new MemoryStream(data)); Clipboard.SetDataObject(o, true); }); t.SetApartmentState(ApartmentState.STA); t.Start(); t.Join(); Thread.Sleep(500); };
+        app("copied in an app", null, null); Until("a copy in an app counts", () => got.Count == 1 && got[0].Text == "copied in an app");
+        app("a password", "CanIncludeInClipboardHistory", new byte[4]); app("another", "ExcludeClipboardContentFromMonitorProcessing", new byte[] { 0 }); Check("private things don't", Ask(() => got.Count == 1 && s.Index.Items.Count == 1));
+        ClipItem mine = null; Ui(() => { mine = s.AddText("pasted from ClipVault", null, null); var go = clip.PutAsync(mine, false); }); Thread.Sleep(700); Check("nor what ClipVault pastes", Ask(() => got.Count) == 1);
+        Ui(() => clip.Paused = true); app("while paused", null, null); Check("nor anything while saving is paused", Ask(() => got.Count) == 1); Ui(() => clip.Paused = false); app("copied after", null, null); Until("and it goes on", () => got.Count == 2); Ui(clip.Stop);
     }
 
     static void Run()
@@ -169,14 +231,14 @@ static class T
         a.Pin("the same text", "Work"); b.Pin("the same text", "Home"); a.Pin("from the pc", "Work"); b.Pin("from the laptop", "work"); a.Pin(new string('x', 100000)); Ui(() => a.Store.SetNote(a.Item("from the pc"), "why I kept it"));
         Ui(() => b.Store.AddText("from the pc", null, null)); // copied there too, not pinned
         Check("nothing is sent before signing in", a.Sync.State == SyncState.SignedOut && a.Sync.NotSent == 0);
-        a.SignIn(); Until("everything pinned is sent", () => a.Quiet); b.SignIn(); Same("both have everything", a, b); Check("what was there before signing in doesn't count as just arrived", NothingArrived(b));
+        a.SignIn(); Until("everything pinned is sent", () => a.Quiet); b.SignIn(); Same("both have everything", a, b);
         Check("the same text is there once", Ask(() => a.Store.Index.Items.Count(i => a.Store.GetText(i) == "the same text") == 1 && b.Store.Index.Items.Count(i => b.Store.GetText(i) == "the same text") == 1 && b.Store.Index.Items.Count(i => b.Store.GetText(i) == "from the pc") == 1));
         Check("the two tags became one", Ask(() => a.Store.Index.Tags.Count == 2 && b.Store.Index.Tags.Count == 2 && b.Item("from the laptop").Tag == "work" && a.Item("from the laptop").Tag == "Work"));
         Check("a folder, its tab, a note and a long text arrive", Ask(() => b.Store.FolderPath(b.Store.FindFolder(b.Store.Index.Items.First(i => i.Text.StartsWith("ssh")).FolderId)) == "Servers \u203A Test" && b.Item("from the pc").Note == "why I kept it" && b.Has(new string('x', 100000)) && b.Store.TagIcon("work") == "glyph:E8EC"));
         Check("what was only copied stays here", Ask(() => b.Item("only copied") == null));
 
         var from = DateTime.UtcNow; a.Pin("a new pin"); Until("a new pin arrives by itself", () => b.Has("a new pin"), 5); Console.WriteLine("   it took " + (int)(DateTime.UtcNow - from).TotalMilliseconds + " ms");
-        Arrivals(a, b);
+        Pins(a, b);
         Ui(() => b.Store.UpdateText(b.Item("a new pin"), "edited")); Until("an edit goes back", () => a.Has("edited"));
         Ui(() => a.Store.SetPin(a.Item("edited"), false, null)); Until("unpinning keeps the text in the history", () => b.Item("edited") != null && !b.Has("edited"));
         Ui(() => a.Store.SetPin(a.Item("edited"), true, "Work")); Until("and pinning again", () => b.Has("edited")); Same("all the same", a, b);
@@ -199,13 +261,13 @@ static class T
         for (var i = 1; i <= 20; i++) a.PinPicture(100 + i, 90, red); Until("twenty pictures", () => b.Store.Index.Items.Count(i => i.Pinned && i.Kind == ItemKind.Image) == 21, 60); Same("the same with twenty", a, b);
         // A PC that had a version without pictures: it passed over them
         b.Close(); Ui(() => { foreach (var i in b.Store.Index.Items.Where(x => x.Kind == ItemKind.Image).ToList()) { b.Store.Index.Items.Remove(i); b.Store.Index.Synced.Remove("items/" + i.Id); } b.Store.Settings.PicturesSync = false; b.Store.Save(); b.Store.SaveSettings(); });
-        b.Open(); Until("the first start of this version gets them", () => b.Store.Index.Items.Count(i => i.Pinned && i.Kind == ItemKind.Image) == 21, 60); Same("the same after the update", a, b); Check("they don't flood the top", Ask(() => b.Store.Index.Items.Where(i => i.Kind == ItemKind.Image).All(i => i.Arrived == 0)));
+        b.Open(); Until("the first start of this version gets them", () => b.Store.Index.Items.Count(i => i.Pinned && i.Kind == ItemKind.Image) == 21, 60); Same("the same after the update", a, b);
         Check("a picture is passed on as it came", File.ReadAllBytes(b.Store.FilePath(pic, ".jpg")).SequenceEqual(came));
 
         // Many, over several pages, with folders and tags that arrive after what is in them
         Ui(() => a.Store.Batch(() => { a.Store.AddTag("Many"); var f = a.Store.AddFolder("Box", null, "Many"); for (var i = 0; i < 1200; i++) { var x = a.Store.AddText("many " + i, null, null); a.Store.SetPin(x, true, "Many"); a.Store.MoveToFolder(x, f.Id); x.Updated -= TimeSpan.FromHours(2).Ticks; } }));
         Until("1200 pins", () => b.Store.Index.Items.Count(i => i.Pinned && i.Text != null && i.Text.StartsWith("many ")) == 1200, 60); Same("with their folder and tag", a, b);
-        var c = new Pc("third", "ann"); c.SignIn(); Same("a new PC gets it all", a, b, c); Check("nothing waits for a folder", Ask(() => c.Store.Index.Unresolved.Count == 0 && c.Store.Index.Items.Count(i => i.FolderId != null && i.Tag == "Many") == 1200)); Check("and none of it on top", NothingArrived(c));
+        var c = new Pc("third", "ann"); c.SignIn(); Same("a new PC gets it all", a, b, c); Check("nothing waits for a folder", Ask(() => c.Store.Index.Unresolved.Count == 0 && c.Store.Index.Items.Count(i => i.FolderId != null && i.Tag == "Many") == 1200));
 
         a.Pin(new string('\u0645', 300000)); Until("too big is told, not sent", () => a.Sync.TooBig == 1 && a.Quiet); Ui(() => a.Store.Delete(a.Store.Index.Items.First(i => i.Pinned && i.Text != null && i.Text.Length == 2000 && i.Text[0] == '\u0645'))); Until("until it is gone", () => a.Sync.TooBig == 0);
 
@@ -217,12 +279,12 @@ static class T
         var other = new Pc("other", "bob"); other.SignIn(); Until("another person gets nothing of it", () => other.Quiet && other.Store.Index.Items.Count == 0);
 
         var raw = File.ReadAllText(Path.Combine(b.Store.Root, "sync", "cloud.dat"), Encoding.GetEncoding(28591)); Check("the key on this PC is encrypted", !raw.Contains("ma_") && !File.ReadAllText(Path.Combine(b.Store.Root, "settings.json")).Contains("ma_"));
-        from = DateTime.UtcNow; a.Close(); b.Close(); c.Close(); other.Close(); Check("closing is quick", (DateTime.UtcNow - from).TotalSeconds < 5); Check("no surprises in the server", Control("/errors") == "none");
-        var log = Path.Combine(Root, "log.txt"); var odd = File.Exists(log) ? File.ReadAllLines(log).Where(l => l.Contains("Exception") || l.Contains("unknown")).ToList() : new List<string>(); foreach (var l in odd) Console.WriteLine(l); Check("no surprises in ClipVault", odd.Count == 0);
+        from = DateTime.UtcNow; a.Close(); b.Close(); c.Close(); other.Close(); Check("closing is quick", (DateTime.UtcNow - from).TotalSeconds < 5); Copies(); Check("no surprises in the server", Control("/errors") == "none");
+        var log = Path.Combine(Root, "log.txt"); var odd = File.Exists(log) ? File.ReadAllLines(log).Where(l => l.Contains("Exception") || l.Contains("unknown")).Where(l => !l.Contains("Sync: a copy from another device")).ToList() : new List<string>(); foreach (var l in odd) Console.WriteLine(l); Check("no surprises in ClipVault", odd.Count == 0);
     }
 
     /// <summary>A made-up picture: hills, or a boat at sea.</summary>
-    static ClipItem Photo(Pc pc, bool sea)
+    static ClipItem Photo(Pc pc, bool sea, bool pin = false)
     {
         byte[] png;
         using (var b = new System.Drawing.Bitmap(1128, 416)) using (var g = System.Drawing.Graphics.FromImage(b)) using (var ms = new MemoryStream())
@@ -233,7 +295,7 @@ static class T
             else { g.FillEllipse(c("#FFF3DC"), 784, 88, 136, 136); g.FillEllipse(c("#B98C8E"), -200, 200, 900, 500); g.FillEllipse(c("#B98C8E"), 600, 220, 800, 500); g.FillEllipse(c("#5F5670"), 100, 290, 1000, 500); }
             b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); png = ms.ToArray();
         }
-        ClipItem i = null; Ui(() => { i = pc.Store.AddPreparedImage(pc.Store.PrepareImage(png, 1128, 416)); pc.Store.SetPin(i, true, null); }); return i;
+        ClipItem i = null; Ui(() => { i = pc.Store.AddPreparedImage(pc.Store.PrepareImage(png, 1128, 416)); if (pin) pc.Store.SetPin(i, true, null); else pc.Sync.Copied(i); }); return i;
     }
 
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnableWindow(IntPtr window, bool on);
@@ -265,13 +327,12 @@ static class T
         Func<string> says = () => ((UIElement)root.FindName("Empty")).IsVisible ? ((TextBlock)root.FindName("EmptyText")).Text : null; Func<string, Button> button = n => (Button)root.FindName(n); Action<string> press = n => Ui(() => button(n).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
         phone.SignIn(); tab(4); Check("Synced asks to sign in", Ask(() => says() == pc.Sync.About && button("EmptySignIn").IsVisible)); shot("synced-signed-out");
         pc.MyApps.Go.Reset(); press("EmptySignIn"); Until("and waits for My Apps", () => says() == "Continue in My Apps" && button("EmptyCancel").IsVisible && !button("EmptySignIn").IsVisible); shot("synced-waiting");
-        press("EmptyCancel"); Until("cancel goes back", () => button("EmptySignIn").IsVisible); pc.MyApps.Go.Set(); press("EmptySignIn"); Until("signed in from the tab", () => pc.Quiet && says() != null && says().StartsWith("Nothing synced yet") && !button("EmptySignIn").IsVisible); shot("synced-empty"); tab(0);
-        pc.Pin("A pin made on this PC."); Photo(phone, false); Until(null, () => pc.Store.Index.Items.Count(i => i.Kind == ItemKind.Image) == 1);
-        phone.Pin("Gate B12, boarding from 14:20.\nSeats 18A and 18B.", "Travel"); Until(null, () => pc.Has("Gate B12, boarding from 14:20.\nSeats 18A and 18B."));
-        Ui(() => { pc.Store.AddText("Paint for the hall: warm white, 5 litres, matt.", null, null); pc.Store.AddText("https://example.com/recipes/lentil-soup", null, null); });
-        Photo(phone, true); Until(null, () => pc.Store.Index.Items.Count(i => i.Kind == ItemKind.Image) == 2);
-        shot("all"); tab(2); shot("images"); tab(4); shot("synced");
-        Check("Synced shows all four, also the tagged one", Ask(() => ((ListBox)root.FindName("List")).Items.Count) == 4);
+        press("EmptyCancel"); Until("cancel goes back", () => button("EmptySignIn").IsVisible); pc.MyApps.Go.Set(); press("EmptySignIn"); Until("signed in from the tab", () => pc.Quiet && says() != null && says() == "What you copy on your other devices shows up here." && !button("EmptySignIn").IsVisible); shot("synced-empty"); tab(0);
+        pc.Pin("A pin made on this PC."); phone.Pin("A pin of the phone."); Until(null, () => pc.Has("A pin of the phone.")); Func<int> cards = () => Ask(() => ((ListBox)root.FindName("List")).Items.OfType<ItemVM>().Count());
+        phone.Copy("https://example.com/recipes/lentil-soup"); Photo(phone, false); phone.Copy("Gate B12, boarding from 14:20.\nSeats 18A and 18B."); Photo(phone, true); Until(null, () => pc.Store.Copies.Items.Count == 4);
+        pc.Copy("Paint for the hall: warm white, 5 litres, matt."); Photo(pc, true, true); Ui(() => pc.Store.Delete(pc.Store.Index.Items.First(i => i.Kind == ItemKind.Image))); Thread.Sleep(300);
+        shot("all"); Check("All has what was copied here and the pins", cards() == 3); tab(2); Thread.Sleep(300); Check("Images has none of the phone's copies", cards() == 0); tab(4); Thread.Sleep(300); Check("Synced has the phone's four copies, no pins", cards() == 4); shot("synced");
+        press("ClearAll"); Thread.Sleep(300); Check("Clear all on Synced clears only that", cards() == 0 && Ask(() => pc.Store.Index.Items.Count) == 3);
         Ui(() => { foreach (var t in new[] { "Home:E80F", "Letters:E715", "Saved:E734" }) { pc.Store.AddTag(t.Split(':')[0]); pc.Store.SetTagIcon(t.Split(':')[0], "glyph:" + t.Split(':')[1]); } }); Thread.Sleep(300); tab(10); shot("many-tags");
         Check("the panel never had the keyboard", Ask(() => !w.IsActive && !w.IsKeyboardFocusWithin) && GetForegroundWindow() != hwnd);
         Ui(() => { w.Close(); Theme.Force = null; Theme.Apply(); }); phone.Close(); pc.Close();

@@ -19,8 +19,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("ClipVault")]
 [assembly: AssemblyProduct("ClipVault")]
 [assembly: AssemblyDescription("Clipboard history for Windows")]
-[assembly: AssemblyVersion("1.10.1.0")]
-[assembly: AssemblyFileVersion("1.10.1.0")]
+[assembly: AssemblyVersion("1.11.0.0")]
+[assembly: AssemblyFileVersion("1.11.0.0")]
 
 namespace ClipVault
 {
@@ -73,6 +73,7 @@ namespace ClipVault
 
             clipboard = new ClipboardService(store);
             sync = new SyncService(store);
+            clipboard.Captured += sync.Copied;
             popup = new PopupWindow(store, clipboard, sync);
             new WindowInteropHelper(popup).EnsureHandle();
             clipboard.Start();
@@ -347,6 +348,7 @@ namespace ClipVault
             F<Button>("SyncCancel").Click += delegate { sync.CancelSignIn(); };
             F<Button>("SyncSignOut").Click += async delegate { await sync.SignOut(); };
             F<Button>("SyncOpen").Click += async delegate { await sync.OpenMyApps(); };
+            F<CheckBox>("SyncCopies").Click += delegate { sync.SyncCopies(F<CheckBox>("SyncCopies").IsChecked == true); };
             sync.Changed += RefreshSync;
             lookForMyApps.Tick += delegate { if (!Root.IsVisible) lookForMyApps.Stop(); else if (sync.State != SyncState.NoMyApps) RefreshSync(); };
             RefreshSync();
@@ -366,6 +368,7 @@ namespace ClipVault
             Show("SyncProblem", sync.Problem != null);
             lookForMyApps.IsEnabled = state == SyncState.NoMyApps; // it may get installed while this page is open
             if (state != SyncState.SignedIn) return;
+            F<CheckBox>("SyncCopies").IsChecked = store.Settings.SyncCopies;
 
             F<TextBlock>("SyncInitial").Text = new System.Globalization.StringInfo(sync.Name).SubstringByTextElements(0, 1).ToUpperInvariant();
             F<TextBlock>("SyncName").Text = sync.Name;
@@ -374,7 +377,7 @@ namespace ClipVault
             int n = sync.NotSent, big = sync.TooBig;
             var status = sync.Status;
             bool full = status == MyAppsSdk.CloudStatus.Full, offline = status == MyAppsSdk.CloudStatus.Offline, good = status == MyAppsSdk.CloudStatus.UpToDate;
-            F<TextBlock>("SyncStatus").Text = full ? "Your account is full. New pins stay here."
+            F<TextBlock>("SyncStatus").Text = full ? "Your account is full. New things stay here."
                 : offline ? (n == 0 ? "Offline" : "Offline. " + n + (n == 1 ? " change" : " changes") + " will be sent later.")
                 : !good || n > 0 ? "Syncing"
                 : big == 0 ? "Up to date" : "Up to date. " + big + (big == 1 ? " pin is" : " pins are") + " too big to sync.";

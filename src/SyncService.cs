@@ -16,7 +16,8 @@ namespace ClipVault
     public enum SyncState { SignedOut, NoMyApps, SigningIn, SignedIn, SignedOutElsewhere }
 
     /// <summary>
-    /// Keeps pinned text, tags and folders the same on all of the person's devices, through the My Apps SDK (MyAppsCloud.cs).
+    /// Keeps pinned text and pictures, tags and folders the same on all of the person's devices, through the My Apps SDK (MyAppsCloud.cs).
+    /// What is only copied goes through CopySync.
     /// A change here is sent a moment later, and one made elsewhere arrives by itself. The newer change wins.
     /// Runs on the UI thread, like the store; only sending and the SDK's own work happen elsewhere.
     /// </summary>
@@ -36,12 +37,10 @@ namespace ClipVault
         readonly Dictionary<string, string> cannot = new Dictionary<string, string>(); // pictures that can't be made small enough -> their fingerprint
         readonly DispatcherTimer nextPicture;
         bool sending, again, signingOut, shrinking;
-        long lastArrival; // so that things arriving together keep their order
+        readonly CopySync copies;
 
         /// <summary>Something the Sync card shows has changed.</summary>
         public event Action Changed;
-        /// <summary>Something pinned on another device just came and is on top of the list.</summary>
-        public event Action Arrived;
 
         public SyncService(Store store) : this(store, new CloudOptions()) { }
 
@@ -54,7 +53,8 @@ namespace ClipVault
             options.Folder = Path.Combine(store.Root, "sync");
             options.Log = LogProblem;
             cloud = new Cloud(options);
-            cloud.Changed += list => ui.Invoke(new Action(() => Receive(list)));
+            copies = new CopySync(store, cloud);
+            cloud.Changed += list => { copies.Receive(list); ui.Invoke(new Action(() => Receive(list.Where(c => !CopySync.IsCopy(c.Id)).ToList()))); };
             cloud.SendEverything += () =>
             {
                 List<CloudChange> all = null;
@@ -70,6 +70,7 @@ namespace ClipVault
             {
                 store.Settings.SyncEnded = !signingOut;
                 store.SaveSettings();
+                copies.SignedOut();
                 Tell();
             });
             cloud.StatusChanged += s => Later(() => { Tell(); if (s == CloudStatus.UpToDate) SendPicture(); });
@@ -82,8 +83,8 @@ namespace ClipVault
 
         public void Start()
         {
-            store.ShowEarlierArrivals();
-            if (!store.Settings.PicturesSync) { cloud.ReceiveEverything(); store.Settings.PicturesSync = true; store.SaveSettings(); }
+            copies.Start();
+            if (!store.Settings.PicturesSync || !store.Settings.CopiesSync) { cloud.ReceiveEverything(); store.Settings.PicturesSync = store.Settings.CopiesSync = true; store.SaveSettings(); }
             cloud.Start();
             LookSoon();
         }
@@ -117,7 +118,7 @@ namespace ClipVault
                 var state = State;
                 return state == SyncState.NoMyApps ? "Syncing needs My Apps on this PC. Install it, then come back here."
                     : state == SyncState.SignedOutElsewhere ? "This PC was signed out. Everything you pinned is still here."
-                    : "Your pins, tags and folders, the same on all your devices.";
+                    : "What you copy and pin, on all your devices.";
             }
         }
         public string StartText { get { return State == SyncState.NoMyApps ? "Get My Apps" : "Sign in with My Apps"; } }
@@ -126,11 +127,15 @@ namespace ClipVault
         public CloudStatus Status { get { return cloud.Status; } }
         public int NotSent { get { return cloud.NotSent + PicturesToSend().Count; } }
         public int TooBig { get { return tooBig.Count; } }
-        public bool IsTooBig(ClipItem item) { return tooBig.Contains("items/" + item.Id); }
         public string Name { get { return string.IsNullOrEmpty(cloud.Name) ? cloud.Email : cloud.Name; } }
         public string Email { get { return cloud.Email; } }
         /// <summary>Why the last try to sign in didn't work, or null.</summary>
         public string Problem { get; private set; }
+
+        /// <summary>Something was copied on this PC (not pasted by ClipVault, and nothing an app marks as private).</summary>
+        public void Copied(ClipItem item) { copies.Copied(item); }
+        /// <summary>"Sync what I copy" in Settings.</summary>
+        public void SyncCopies(bool on) { copies.Switch(on); }
 
         /// <summary>My Apps asks the person. Doesn't throw: see State and Problem.</summary>
         public async Task SignIn()
@@ -175,6 +180,7 @@ namespace ClipVault
             nextPicture.Stop();
             store.Changed -= LookSoon;
             CancelSignIn();
+            copies.Dispose();
             if (cloud.IsSignedIn && !sending) { var last = Collect(false); if (last.Count > 0) { cloud.Save(last); store.Save(); } } // copied and closed at once: sent next time
             cloud.Dispose();
         }
@@ -304,13 +310,11 @@ namespace ClipVault
                 docs.Add(d);
             }
             if (docs.Count == 0) return;
-            long before = lastArrival;
             store.Batch(() =>
             {
                 foreach (var d in docs.OrderBy(x => x.Order).ThenBy(x => x.At)) Apply(d); // tags and folders before the items in them, and removing them last
                 Resolve();
             });
-            if (lastArrival != before && Arrived != null) Arrived();
         }
 
         void Apply(Doc d)
@@ -424,7 +428,6 @@ namespace ClipVault
             else
             {
                 var item = store.Index.Items.FirstOrDefault(i => i.Id == d.Id);
-                bool here = item != null && item.Pinned;           // then this is only an edit, which doesn't bring it up again
                 long created = Math.Min(Num(f, "created"), Store.Now); // the other clock can be ahead
                 if (item != null && (item.Kind == ItemKind.Image) != (d.Kind == "image")) return;
                 if (d.Kind == "image")
@@ -441,24 +444,12 @@ namespace ClipVault
                     if (item == null) item = store.AddFromSync(d.Id, text, created);
                     else if (store.GetText(item) != text) store.UpdateText(item, text);
                 }
-                if (!here) { item.Arrived = Arrival(d.At); item.PinnedAt = item.Arrived > 0 ? item.Arrived : Math.Min(d.At, Store.Now); }
                 item.Pinned = true;
                 item.Tag = Refer(d.Path + "|tag", Str(f, "tag"));
                 item.FolderId = Refer(d.Path + "|folder", Str(f, "folder"));
                 item.Note = Str(f, "note");
                 item.Updated = d.At;
             }
-        }
-
-        /// <summary>
-        /// When a pin that wasn't here came, or 0 when it isn't news: everything the account has comes at once after signing in, and a device
-        /// that signs in later sends its old pins.
-        /// </summary>
-        long Arrival(long changedAt)
-        {
-            long now = Store.Now;
-            if (cloud.FirstTime || now - changedAt >= Listing.ArrivalStays) return 0;
-            return lastArrival = Math.Max(now, lastArrival + 1);
         }
 
         void PutIcon(string tag, Doc d)

@@ -100,6 +100,7 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
 | `src/PopupWindow.cs` | Popup UI logic |
 | `src/Theme.cs` | Theme colors, icons, Ask Claude launcher |
 | `src/SyncService.cs` | Automatic sync of pinned text and pictures, tags and folders: finds what changed in the store and hands it to the SDK, and applies what other devices changed. Newer change wins. |
+| `src/CopySync.cs` | What is copied: sends it, and keeps what the other devices copied |
 | `src/MyAppsCloud.cs` | The My Apps SDK, copied from github.com/arafeh94/myapps-sdk (`windows/MyAppsCloud.cs`, commit 29916a5). **Don't edit it here**: change it there and copy it again. |
 | `src/Emoji.cs`, `src/Emojis.txt` | Color emoji rendering and the emoji list |
 
@@ -115,11 +116,13 @@ Signing in, the key, the queue of unsent changes and the connection are all the 
   readable on the server, so they stay random.
 - Pictures: kind `image`, the hash of the original and a small JPEG (`src/Pictures.cs`), sent one at a time. A picture that came from another device keeps that JPEG beside its .png as `{id}.jpg` and is passed on as it is.
 - `Index.Synced` = fingerprint of what was last sent or received, `Index.Tombstones` = removals not handed to the SDK yet.
-- `ClipItem.Arrived` = when a pin came from another device: it is then among the copied items in All, Text and Images for 7 days or until Clear all.
-  Only a pin that wasn't here gets it, never an edit, the first sync, `ReceiveEverything`, or one last changed over 7 days ago. It is not synced.
-  The phone app follows the same rules: keep them alike.
-- `ClipItem.PinnedAt` = when it was pinned here or came here: the order of the Synced tab. It is not synced either.
+- What is copied (`src/CopySync.cs`) goes to the Synced tab of the other devices. The phone app follows the same rules and format: **keep them alike**.
+  - Item `c:{sender}:{slot}`, sender = 8 random hex characters (new after each sign-in), slot 0 to 9 used round and round:
+    `{ kind: "copy", type: "text" | "image", text | data + hash, copied: UTC ticks }`. Versions before 1.11 ignore it.
+  - Only the owner writes its slots. Exception: anyone deletes a slot copied over 30 days ago.
+  - What came is in `copies.json` (`Store.Copies`), never in the history; the ten newest stay, the files of the others are deleted. Pinning one (`Store.Take`) makes it an ordinary item.
+  - Only `ClipboardService.Captured` counts as copying, so ClipVault's own pastes and private things are never sent. `Copied` runs on the UI thread for every copy: keep it to noting it down.
 - An item can arrive before its tag or folder: `Index.Unresolved` keeps what it points to. Doubles made on two devices become one, the smaller id stays.
 - The code is public: **never put a key or an address with personal data in the code, docs or commits**.
-- Test: `python test/sync/run.py [--shots folder]` after `build.ps1`. It never touches the installed ClipVault or its data.
+- Test: `python test/sync/run.py [--shots folder]` after `build.ps1`. It never touches the installed ClipVault or its data; what needs a clipboard runs on a window station of its own.
 - My Apps only gives a key to the installed copy (`%LOCALAPPDATA%\Programs\ClipVault\ClipVault.exe`), so a copy started from `bin` can't sign in.
