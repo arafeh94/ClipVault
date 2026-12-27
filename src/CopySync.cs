@@ -30,6 +30,7 @@ namespace ClipVault
         [DataMember] public List<string> Before = new List<string>();     // who it was the times before that
         [DataMember] public List<SentCopy> Sent = new List<SentCopy>();
         [DataMember] public List<ClipItem> Items = new List<ClipItem>();  // from the other devices, the newest first, at most ten
+        [DataMember] public Dictionary<string, long> Seen = new Dictionary<string, long>(); // slot -> when the last copy that came in it was made, so one that was deleted, pinned or pushed out doesn't come back
     }
 
     /// <summary>
@@ -191,6 +192,7 @@ namespace ClipVault
             if (Book.Sender != null) Book.Before.Add(Book.Sender);
             Book.Sender = null;
             Book.Sent.Clear();
+            Book.Seen.Clear();
             store.ClearCopies();
         }
 
@@ -217,7 +219,8 @@ namespace ClipVault
             string me = null;
             List<string> before = null;
             Dictionary<string, string> have = null;
-            ui.Invoke(new Action(() => { me = Book.Sender; before = Book.Before.ToList(); have = Book.Items.ToDictionary(i => i.Slot, i => i.Hash); }));
+            Dictionary<string, long> seen = null;
+            ui.Invoke(new Action(() => { me = Book.Sender; before = Book.Before.ToList(); have = Book.Items.ToDictionary(i => i.Slot, i => i.Hash); seen = new Dictionary<string, long>(Book.Seen); }));
 
             long now = Store.Now;
             var gone = new List<string>();      // slots with nothing for the list in them
@@ -227,11 +230,14 @@ namespace ClipVault
             {
                 var id = GoodId.Match(c.Id);
                 if (!id.Success || id.Groups[1].Value == me) continue;
-                if (c.Deleted) { gone.Add(c.Id); continue; }
-                if (before.Contains(id.Groups[1].Value)) { old.Add(new CloudChange { Id = c.Id }); continue; } // this PC sent it before it signed out
+                if (c.Deleted) { gone.Add(c.Id); seen.Remove(c.Id); continue; }
+                if (before.Contains(id.Groups[1].Value)) { old.Add(Removed(c)); continue; } // this PC sent it before it signed out
                 var came = Read(c);
                 if (came == null) continue;
-                if (now - came.Copied > Forgotten) { gone.Add(c.Id); old.Add(new CloudChange { Id = c.Id }); continue; } // from a device that isn't used any more
+                if (now - came.Copied > Forgotten) { gone.Add(c.Id); old.Add(Removed(c)); continue; } // from a device that isn't used any more
+                long last;
+                if (seen.TryGetValue(c.Id, out last) && last == came.Copied) continue; // came before
+                seen[c.Id] = came.Copied;
                 found.Add(came);
             }
             found = found.OrderByDescending(x => x.Copied).ToList();
@@ -247,10 +253,14 @@ namespace ClipVault
             ui.Invoke(new Action(() =>
             {
                 if (!cloud.IsSignedIn) { foreach (var i in items) store.DropCopyFiles(i); return; }
+                Book.Seen = seen;
                 store.PutCopies(items, gone);
                 Save(old);
             }));
         }
+
+        /// <summary>As if it was deleted right after it was sent, so what that device copied since stays.</summary>
+        static CloudChange Removed(CloudChange c) { return new CloudChange { Id = c.Id, ChangedAt = c.ChangedAt.AddMilliseconds(1) }; }
 
         sealed class Came { public string Slot, Hash, Text; public byte[] Jpeg; public long Copied; }
 

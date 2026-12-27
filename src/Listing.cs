@@ -32,11 +32,7 @@ namespace ClipVault
                 .ThenByDescending(i => i.Created);
         }
 
-        /// <summary>The Synced tab: what other devices copied, the newest first, without what is pinned here.</summary>
-        public static IEnumerable<ClipItem> Copies(Store store)
-        {
-            var pinned = new HashSet<string>(store.Index.Items.Where(i => i.Pinned).Select(i => i.Hash));
-            return store.Copies.Items.Where(i => !pinned.Contains(i.Hash)).OrderByDescending(i => i.Created);
-        }
+        /// <summary>The Synced tab: what other devices copied, the newest first.</summary>
+        public static IEnumerable<ClipItem> Copies(Store store) { return store.Copies.Items.OrderByDescending(i => i.Created); }
     }
 }

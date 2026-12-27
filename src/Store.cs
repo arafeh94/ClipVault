@@ -171,6 +171,7 @@ namespace ClipVault
             if (Copies.Before == null) Copies.Before = new List<string>();
             if (Copies.Sent == null) Copies.Sent = new List<SentCopy>();
             if (Copies.Items == null) Copies.Items = new List<ClipItem>();
+            if (Copies.Seen == null) Copies.Seen = new Dictionary<string, long>();
             Copies.Sent.RemoveAll(s => s == null);
             Copies.Items.RemoveAll(i => i == null || i.Id == null || i.Slot == null || Index.Items.Any(x => x.Id == i.Id)); // or was just stored when ClipVault stopped
             Settings = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
@@ -188,6 +189,7 @@ namespace ClipVault
         public void Save()
         {
             Write(Path.Combine(Root, "index.json"), Index);
+            if (Copies.Items.Count > 0) DropPinnedCopies();
             if (copyTaken) SaveCopies(); // after the item is safe in the history
         }
         public void SaveCopies() { copyTaken = false; Write(Path.Combine(Root, "copies.json"), Copies); }
@@ -519,10 +521,17 @@ namespace ClipVault
 
         // ---------- what other devices copied (the Synced tab) ----------
 
-        bool copyTaken; // one became an ordinary item and isn't written yet
+        bool copyTaken; // one was pinned and that isn't written yet
 
         /// <summary>The history and what other devices copied.</summary>
         public IEnumerable<ClipItem> Everywhere { get { return Index.Items.Concat(Copies.Items); } }
+
+        /// <summary>What is pinned here, by whatever way, leaves the Synced tab.</summary>
+        void DropPinnedCopies()
+        {
+            foreach (var c in Copies.Items.Where(IsPinned).ToList()) { Copies.Items.Remove(c); RemoveFiles(c, false); copyTaken = true; }
+        }
+        bool IsPinned(ClipItem copy) { return Index.Items.Any(i => i.Pinned && i.Hash == copy.Hash); }
 
         void CopiesChanged() { SaveCopies(); if (Changed != null) Changed(); }
 
@@ -556,7 +565,7 @@ namespace ClipVault
                 if (old != null && old.Hash == c.Hash) { if (old.Updated != c.Updated) { old.Created = c.Created; old.Updated = c.Updated; } }
                 else { all.Remove(old); if (c.Kind == ItemKind.Text || c.Width > 0) all.Add(c); }
             }
-            var kept = all.OrderByDescending(i => i.Created).GroupBy(i => i.Hash).Select(g => g.First()).Take(CopySync.Most).ToList(); // the same from two devices is there once
+            var kept = all.Where(i => !IsPinned(i)).OrderByDescending(i => i.Created).GroupBy(i => i.Hash).Select(g => g.First()).Take(CopySync.Most).ToList(); // the same from two devices is there once
             foreach (var i in Copies.Items.Concat(came).Where(x => !kept.Contains(x)).ToList()) RemoveFiles(i, false);
             Copies.Items = kept;
             CopiesChanged();

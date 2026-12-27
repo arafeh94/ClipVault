@@ -117,10 +117,10 @@ Signing in, the key, the queue of unsent changes and the connection are all the 
 - Pictures: kind `image`, the hash of the original and a small JPEG (`src/Pictures.cs`), sent one at a time. A picture that came from another device keeps that JPEG beside its .png as `{id}.jpg` and is passed on as it is.
 - `Index.Synced` = fingerprint of what was last sent or received, `Index.Tombstones` = removals not handed to the SDK yet.
 - What is copied (`src/CopySync.cs`) goes to the Synced tab of the other devices. The phone app follows the same rules and format: **keep them alike**.
-  - Item `c:{sender}:{slot}`, sender = 8 random hex characters (new after each sign-in), slot 0 to 9 used round and round:
+  - Item `c:{sender}:{slot}`, sender = 8 random hex characters (new after each sign-in; the PC keeps its earlier ones and ignores what they sent), slot 0 to 9 used round and round:
     `{ kind: "copy", type: "text" | "image", text | data + hash, copied: UTC ticks }`. Versions before 1.11 ignore it.
-  - Only the owner writes its slots. Exception: anyone deletes a slot copied over 30 days ago.
-  - What came is in `copies.json` (`Store.Copies`), never in the history; the ten newest stay, the files of the others are deleted. Pinning one (`Store.Take`) makes it an ordinary item.
+  - Only the owner writes its slots. Exception: anyone deletes a slot copied over 30 days ago, with the time of the old change + 1 ms, so a newer copy wins.
+  - What came is in `copies.json` (`Store.Copies`), never in the history; the ten newest stay, the files of the others are deleted. The same content from two devices is there once. What was deleted, pinned or pushed out only comes back when it is copied again (`CopyBook.Seen`). Pinning one (`Store.Take`) makes it an ordinary item.
   - Only `ClipboardService.Captured` counts as copying, so ClipVault's own pastes and private things are never sent. `Copied` runs on the UI thread for every copy: keep it to noting it down.
 - An item can arrive before its tag or folder: `Index.Unresolved` keeps what it points to. Doubles made on two devices become one, the smaller id stays.
 - The code is public: **never put a key or an address with personal data in the code, docs or commits**.
