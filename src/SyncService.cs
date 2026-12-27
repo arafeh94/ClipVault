@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -13,7 +12,7 @@ namespace ClipVault
 {
     public class SyncException : Exception { public SyncException(string message) : base(message) { } }
 
-    /// <summary>One document read from the cloud: users/{uid}/{collection}/{id}. Fields are already decoded (and decrypted).</summary>
+    /// <summary>One entry read from the cloud. Fields are already decoded (and decrypted).</summary>
     public class RemoteDoc
     {
         public string Path;                       // "items/{id}", "tags/{id}" or "folders/{id}"
@@ -28,7 +27,8 @@ namespace ClipVault
     {
         public bool IsPush;
         public int Added, Changed, Removed, Unpinned, SkippedNewer;
-        internal readonly List<object> Writes = new List<object>();
+        internal string BasedOn;                  // the cloud copy this Push was worked out from
+        internal readonly Dictionary<string, Dictionary<string, object>> Writes = new Dictionary<string, Dictionary<string, object>>(); // path -> entry, null = remove it
         internal readonly List<Action> LocalChanges = new List<Action>();
         internal readonly Dictionary<string, string> RecordSynced = new Dictionary<string, string>();
         internal readonly List<string> ForgetSynced = new List<string>();
@@ -56,169 +56,185 @@ namespace ClipVault
     /// <summary>Where the sync setup stands, which decides what the Settings page shows.</summary>
     public enum SyncStage
     {
-        SignedOut,        // sign in or create an account
-        ChooseEncryption, // first PC on this account: optional passphrase (empty = no encryption)
-        Unlock,           // the account's data is encrypted: enter the passphrase on this PC
+        NoKey,            // enter the API key
+        ChooseEncryption, // nothing in the cloud yet: optional passphrase (empty = no encryption)
+        Unlock,           // the cloud data is encrypted: enter the passphrase on this PC
         Ready             // Push / Pull
     }
 
     /// <summary>
-    /// Manual sync of pinned text, tags and folders through ClipVault's Firebase project (Firestore + Email/Password).
+    /// Manual sync of pinned text, tags and folders through the ocikv key-value server, using an API key.
+    /// Everything is one JSON value, so a Push or a passphrase change happens completely or not at all.
     /// Nothing happens automatically: Push and Pull are started from Settings and show a preview first.
     /// Conflicts: the newer change wins. Optional end-to-end encryption with a passphrase that never leaves the PC
-    /// (PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256 bound to each document's path). Without a passphrase, data is
+    /// (PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256 bound to each entry's path). Without a passphrase, data is
     /// stored gzip-compressed but readable.
     /// </summary>
     public class SyncService
     {
-        // ClipVault's shared Firebase project. Not secret: access is controlled by sign-in and the Firestore rules.
-        const string ApiKey = "AIzaSyC6JQxbqsfGEyDjjzq79ldTgu9ip4WufAQ";
-        const string ProjectId = "clipvault-a24db";
+        // Not secret: access needs an API key, which is entered in Settings and must never be in this (public) code.
+        const string DefaultUrl = "https://kv.204-216-104-109.sslip.io/v1/clipvault/sync";
+        const int FormatVersion = 1;
+        const int MaxBytes = 16 * 1000 * 1000; // the server's limit for one value
         const int Iterations = 310000;
         const string MetaPath = "meta/key";
 
         readonly Store store;
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
-        string idToken, refreshToken;
-        DateTime idExpires;
-        byte[] encKey, macKey;         // null = this account syncs without encryption (when Mode == "plain")
+        readonly string url;
+        string apiKey;
+        Snapshot fetched;              // the cloud copy that the next plan is worked out from
+        byte[] encKey, macKey;         // null = syncing without encryption (when the mode is "plain")
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ClipVault sync");
 
-        public SyncService(Store store)
+        public SyncService(Store store) : this(store, DefaultUrl) { }
+
+        /// <summary>Another address: used to test sync without touching real data.</summary>
+        public SyncService(Store store, string url)
         {
             this.store = store;
+            this.url = url;
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            refreshToken = Unprotect(S.SyncToken);
+            apiKey = Unprotect(S.SyncServerKey);
             var key = UnprotectBytes(S.SyncKey);
             if (key != null && key.Length == 64) { encKey = key.Take(32).ToArray(); macKey = key.Skip(32).ToArray(); }
         }
 
         Settings S { get { return store.Settings; } }
-        public bool SignedIn { get { return !string.IsNullOrEmpty(refreshToken) && !string.IsNullOrEmpty(S.SyncUid); } }
-        public string Email { get { return S.SyncEmail; } }
         public bool Encrypted { get { return S.SyncMode == "aes"; } }
 
         public SyncStage Stage
         {
             get
             {
-                if (!SignedIn) return SyncStage.SignedOut;
+                if (string.IsNullOrEmpty(apiKey)) return SyncStage.NoKey;
                 if (S.SyncMode == null) return SyncStage.ChooseEncryption;
                 if (S.SyncMode == "aes" && encKey == null) return SyncStage.Unlock;
                 return SyncStage.Ready;
             }
         }
 
-        // ---------------- account ----------------
+        // ---------------- API key ----------------
 
-        /// <summary>Signs in (or creates the account), then reads how the account's data is stored. Network: off the UI thread.</summary>
-        public void SignIn(string email, string password, bool create)
+        /// <summary>Checks the API key with the server and remembers it. Network: off the UI thread.</summary>
+        public void Connect(string key)
         {
-            var r = Post("https://identitytoolkit.googleapis.com/v1/accounts:" + (create ? "signUp" : "signInWithPassword") + "?key=" + ApiKey,
-                json.Serialize(new Dictionary<string, object> { { "email", email }, { "password", password }, { "returnSecureToken", true } }),
-                "application/json", false);
-            idToken = (string)r["idToken"];
-            refreshToken = (string)r["refreshToken"];
-            idExpires = DateTime.UtcNow.AddSeconds(int.Parse(r["expiresIn"].ToString()));
-            S.SyncUid = (string)r["localId"];
-            S.SyncEmail = email;
-            S.SyncToken = Protect(refreshToken);
-            S.SyncMode = null;
-            SetKey(null);
-            store.SaveSettings();
-            ReadMode();
-        }
-
-        /// <summary>Reads the account's storage mode from the cloud ("plain" or "aes"); null when it hasn't been chosen yet.</summary>
-        void ReadMode()
-        {
-            var meta = GetMeta();
-            S.SyncMode = meta == null ? null : (GetStr(meta, "mode") ?? "plain");
-            store.SaveSettings();
-        }
-
-        public void SignOut()
-        {
-            idToken = refreshToken = null;
-            S.SyncUid = S.SyncEmail = S.SyncToken = S.SyncMode = null;
+            key = (key ?? "").Trim();
+            if (key.Length == 0 || key.Any(c => c <= ' ' || c > '~')) throw new SyncException("That isn't a valid API key.");
+            string old = apiKey;
+            apiKey = key;
+            Snapshot snap;
+            try { snap = Load(); }
+            catch { apiKey = old; throw; }
+            S.SyncServerKey = Protect(key);
+            S.SyncMode = snap == null ? null : snap.Mode;
             S.LastPush = S.LastPull = 0;
             SetKey(null);
-            store.Index.Synced.Clear();       // another account starts fresh
+            store.SaveSettings();
+        }
+
+        /// <summary>Forgets the API key and passphrase on this PC. Items and the cloud data stay.</summary>
+        public void Unlink()
+        {
+            apiKey = null;
+            S.SyncServerKey = S.SyncMode = S.SyncCloudId = null;
+            S.LastPush = S.LastPull = 0;
+            SetKey(null);
+            store.Index.Synced.Clear();
             store.Index.Tombstones.Clear();
             store.SaveSettings();
             store.Save();
         }
 
-        /// <summary>Deletes this account's cloud data and the account itself.</summary>
-        public void DeleteAccount()
+        /// <summary>Deletes everything sync stored in the cloud. Network: off the UI thread.</summary>
+        public void DeleteCloudData()
         {
-            EnsureToken();
-            var writes = new List<object>();
-            foreach (var coll in new[] { "items", "tags", "folders" })
-                foreach (var d in ListRaw(coll)) writes.Add(Delete(d.Key));
-            writes.Add(Delete(MetaPath));
-            Commit(writes);
-            Post("https://identitytoolkit.googleapis.com/v1/accounts:delete?key=" + ApiKey,
-                json.Serialize(new Dictionary<string, object> { { "idToken", idToken } }), "application/json", false);
-            SignOut();
+            try { Request("DELETE", null); }
+            catch (NotFound) { }
         }
 
         // ---------------- encryption ----------------
 
         /// <summary>
-        /// Chooses how this account's data is stored: with a passphrase (end-to-end encrypted) or without (empty passphrase).
+        /// Chooses how the cloud data is stored: with a passphrase (end-to-end encrypted) or without (empty passphrase).
         /// Used on the first PC, and later to turn encryption on/off or change the passphrase: everything already in the
         /// cloud is re-uploaded in the new mode. Network: off the UI thread.
         /// </summary>
         public void ChooseEncryption(string passphrase)
         {
-            EnsureToken();
-            // Read what's there with the current key first, so it can be rewritten in the new mode.
-            var existing = new List<RemoteDoc>();
-            if (GetMeta() != null)
-            {
-                if (Stage == SyncStage.Unlock) throw new SyncException("Unlock with the current passphrase first.");
-                foreach (var coll in new[] { "tags", "folders", "items" }) existing.AddRange(List(coll));
-            }
-
-            var meta = new Dictionary<string, object> { { "updated", Int(DateTime.UtcNow.Ticks) } };
+            var meta = new Dictionary<string, object>();
             byte[] newEnc = null, newMac = null;
-            if (string.IsNullOrEmpty(passphrase)) meta["mode"] = Str("plain");
+            if (string.IsNullOrEmpty(passphrase)) meta["mode"] = "plain";
             else
             {
                 byte[] salt = new byte[16];
                 using (var rng = RandomNumberGenerator.Create()) rng.GetBytes(salt);
                 Derive(passphrase, salt, out newEnc, out newMac);
-                meta["mode"] = Str("aes");
-                meta["salt"] = Bytes(salt);
-                meta["iter"] = Int(Iterations);
-                meta["check"] = Bytes(Seal(MetaPath, Encoding.UTF8.GetBytes("clipvault-ok"), newEnc, newMac));
+                meta["mode"] = "aes";
+                meta["salt"] = Convert.ToBase64String(salt);
+                meta["iter"] = Iterations;
+                meta["check"] = Convert.ToBase64String(Seal(MetaPath, Encoding.UTF8.GetBytes("clipvault-ok"), newEnc, newMac));
             }
 
-            var writes = new List<object> { new Dictionary<string, object> { { "update", new Dictionary<string, object> { { "name", DocName(MetaPath) }, { "fields", meta } } } } };
-            foreach (var d in existing)
+            var snap = Load();
+            if (snap == null) snap = new Snapshot { Id = Guid.NewGuid().ToString("N") };
+            else
             {
-                if (d.State == "active") writes.Add(Update(d.Path, d.Fields, d.Updated, newEnc, newMac));
+                if (S.SyncMode == null)
+                {
+                    S.SyncMode = snap.Mode;
+                    store.SaveSettings();
+                    throw new SyncException("Another PC has set up sync in the meantime, so its choice is used.");
+                }
+                CheckMode(snap);
+                foreach (var path in snap.Docs.Keys.ToList())
+                {
+                    var d = snap.Docs[path];
+                    if (GetStr(d, "state") == "active") snap.Docs[path] = Entry(path, Decode(path, d), GetLong(d, "updated"), newEnc, newMac);
+                }
             }
-            Commit(writes);
+            snap.Meta = meta;
+            Save(snap);
             S.SyncMode = newEnc == null ? "plain" : "aes";
             SetKey(newEnc == null ? null : newEnc.Concat(newMac).ToArray());
             store.SaveSettings();
         }
 
-        /// <summary>Enters the account's passphrase on this PC. Throws if it's wrong. Network: off the UI thread.</summary>
+        /// <summary>Enters the passphrase on this PC. Throws if it's wrong. Network: off the UI thread.</summary>
         public void Unlock(string passphrase)
         {
-            EnsureToken();
-            var meta = GetMeta();
-            if (meta == null || GetStr(meta, "mode") != "aes") { ReadMode(); return; }
+            var snap = Load();
+            if (snap == null || snap.Mode != "aes")
+            {
+                S.SyncMode = snap == null ? null : snap.Mode;
+                store.SaveSettings();
+                return;
+            }
             byte[] e, m;
-            Derive(passphrase, GetBytes(meta, "salt"), out e, out m, (int)GetLong(meta, "iter"));
-            byte[] check = Open(MetaPath, GetBytes(meta, "check"), e, m);
-            if (check == null || Encoding.UTF8.GetString(check) != "clipvault-ok") throw new SyncException("Wrong passphrase.");
+            Derive(passphrase, GetBytes(snap.Meta, "salt"), out e, out m, (int)GetLong(snap.Meta, "iter"));
+            if (!Opens(snap, e, m)) throw new SyncException("Wrong passphrase.");
             S.SyncMode = "aes";
             SetKey(e.Concat(m).ToArray());
             store.SaveSettings();
+        }
+
+        static bool Opens(Snapshot snap, byte[] enc, byte[] mac)
+        {
+            byte[] check = Open(MetaPath, GetBytes(snap.Meta, "check"), enc, mac);
+            return check != null && Encoding.UTF8.GetString(check) == "clipvault-ok";
+        }
+
+        /// <summary>Another PC may have deleted the cloud data or changed its encryption: notice before reading or writing anything.</summary>
+        void CheckMode(Snapshot snap)
+        {
+            string mode = snap == null ? null : snap.Mode;
+            if (mode == S.SyncMode && (mode != "aes" || Opens(snap, encKey, macKey))) return;
+            S.SyncMode = mode;
+            SetKey(null);
+            store.SaveSettings();
+            throw new SyncException(mode == null ? "The cloud data was deleted. Choose whether to encrypt, then Push."
+                : mode == "aes" ? "The passphrase was changed on another PC. Enter the new one."
+                : "Encryption was turned off on another PC. Press Push or Pull again to continue without it.");
         }
 
         void SetKey(byte[] key64)
@@ -281,24 +297,48 @@ namespace ClipVault
         public Dictionary<string, RemoteDoc> FetchRemote()
         {
             RequireReady();
-            EnsureToken();
+            var snap = Load();
+            CheckMode(snap);
             var all = new Dictionary<string, RemoteDoc>();
-            foreach (var coll in new[] { "tags", "folders", "items" })
-                foreach (var d in List(coll)) all[d.Path] = d;
+            foreach (var kv in snap.Docs)
+            {
+                string state = GetStr(kv.Value, "state") ?? "active";
+                all[kv.Key] = new RemoteDoc
+                {
+                    Path = kv.Key, Id = kv.Key.Substring(kv.Key.IndexOf('/') + 1), State = state, Updated = GetLong(kv.Value, "updated"),
+                    Fields = state == "active" ? Decode(kv.Key, kv.Value) : new Dictionary<string, object>()
+                };
+            }
+            fetched = snap;
             return all;
         }
 
         void RequireReady()
         {
-            if (Stage == SyncStage.SignedOut) throw new SyncException("Sign in first.");
+            if (Stage == SyncStage.NoKey) throw new SyncException("Enter the API key first.");
             if (Stage == SyncStage.ChooseEncryption) throw new SyncException("Choose whether to encrypt first.");
             if (Stage == SyncStage.Unlock) throw new SyncException("Enter your sync passphrase first.");
+        }
+
+        /// <summary>
+        /// The "already synced" notes only hold for the cloud copy they were made with. A new copy (first use of this
+        /// server, or the cloud data was deleted) starts fresh, so everything is compared and sent again.
+        /// </summary>
+        void MatchCloudCopy()
+        {
+            if (S.SyncCloudId == fetched.Id) return;
+            store.Index.Synced.Clear();
+            store.Index.Tombstones.Clear();
+            S.SyncCloudId = fetched.Id;
+            store.Save();
+            store.SaveSettings();
         }
 
         /// <summary>Works out what a Push would send (UI thread: reads the store).</summary>
         public SyncPlan PlanPush(Dictionary<string, RemoteDoc> remote)
         {
-            var plan = new SyncPlan { IsPush = true };
+            MatchCloudCopy();
+            var plan = new SyncPlan { IsPush = true, BasedOn = fetched.Raw };
             foreach (var e in LocalEntities())
             {
                 string synced;
@@ -307,7 +347,7 @@ namespace ClipVault
                 remote.TryGetValue(e.Path, out r);
                 if (r != null && r.State == "active" && RemoteHash(r) == e.Hash) { plan.RecordSynced[e.Path] = e.Hash; continue; }
                 if (r != null && r.Updated > e.Updated) { plan.SkippedNewer++; continue; }
-                plan.Writes.Add(Update(e.Path, e.Fields(), e.Updated, encKey, macKey));
+                plan.Writes[e.Path] = Entry(e.Path, e.Fields(), e.Updated, encKey, macKey);
                 plan.RecordSynced[e.Path] = e.Hash;
                 if (r != null && r.State == "active") plan.Changed++; else plan.Added++;
             }
@@ -318,15 +358,23 @@ namespace ClipVault
                 plan.TombstonesDone.Add(t);
                 if (r == null || r.State != "active") continue;
                 if (r.Updated > t.At) { plan.SkippedNewer++; continue; }
-                plan.Writes.Add(Marker(t.Path, t.State, t.At));
+                plan.Writes[t.Path] = new Dictionary<string, object> { { "state", t.State }, { "updated", t.At } };
                 if (t.State == "unpinned") plan.Unpinned++; else plan.Removed++;
             }
             long cutoff = DateTime.UtcNow.AddDays(-30).Ticks; // removal markers that every regularly syncing PC has seen
-            foreach (var r in remote.Values.Where(x => x.State != "active" && x.Updated < cutoff)) plan.Writes.Add(Delete(r.Path));
+            foreach (var r in remote.Values.Where(x => x.State != "active" && x.Updated < cutoff)) if (!plan.Writes.ContainsKey(r.Path)) plan.Writes[r.Path] = null;
             return plan;
         }
 
-        public void ExecutePush(SyncPlan plan) { EnsureToken(); Commit(plan.Writes); }
+        /// <summary>Sends a planned Push, unless another PC changed the cloud since the preview. Network: off the UI thread.</summary>
+        public void ExecutePush(SyncPlan plan)
+        {
+            var snap = Load();
+            if (snap == null || snap.Raw != plan.BasedOn) throw new SyncException("Another PC changed the cloud data just now. Press Push again.");
+            foreach (var kv in plan.Writes)
+                if (kv.Value == null) snap.Docs.Remove(kv.Key); else snap.Docs[kv.Key] = kv.Value;
+            Save(snap);
+        }
 
         public void FinishPush(SyncPlan plan)
         {
@@ -342,6 +390,7 @@ namespace ClipVault
         /// <summary>Works out what a Pull would change here (UI thread: reads the store).</summary>
         public SyncPlan PlanPull(Dictionary<string, RemoteDoc> remote)
         {
+            MatchCloudCopy();
             var plan = new SyncPlan { IsPush = false };
             var local = LocalEntities().ToDictionary(e => e.Path);
             foreach (var r in remote.Values.OrderBy(d => d.Path.StartsWith("tags/") ? 0 : d.Path.StartsWith("folders/") ? 1 : 2))
@@ -504,7 +553,7 @@ namespace ClipVault
                 yield return new LocalEntity
                 {
                     Path = "tags/" + id, Hash = Fingerprint("tag", tag, icon), Updated = upd,
-                    Fields = () => new Dictionary<string, object> { { "name", Str(tag) }, { "icon", Str(icon) } }
+                    Fields = () => new Dictionary<string, object> { { "name", tag }, { "icon", icon } }
                 };
             }
             foreach (var x in store.Index.Folders.ToList())
@@ -514,7 +563,7 @@ namespace ClipVault
                 yield return new LocalEntity
                 {
                     Path = "folders/" + f.Id, Hash = Fingerprint("folder", f.Name, f.ParentId, tab), Updated = f.Updated,
-                    Fields = () => new Dictionary<string, object> { { "name", Str(f.Name) }, { "parent", Str(f.ParentId) }, { "tab", Str(tab) }, { "created", Int(f.Created) } }
+                    Fields = () => new Dictionary<string, object> { { "name", f.Name }, { "parent", f.ParentId }, { "tab", tab }, { "created", f.Created } }
                 };
             }
             foreach (var x in store.Index.Items.Where(i => i.Kind == ItemKind.Text && i.Pinned).ToList())
@@ -524,7 +573,7 @@ namespace ClipVault
                 yield return new LocalEntity
                 {
                     Path = "items/" + i.Id, Hash = ItemHash(text, tag, i.FolderId, i.Note), Updated = i.Updated,
-                    Fields = () => new Dictionary<string, object> { { "text", Str(text) }, { "tag", Str(tag) }, { "folder", Str(i.FolderId) }, { "note", Str(i.Note) }, { "created", Int(i.Created) } }
+                    Fields = () => new Dictionary<string, object> { { "text", text }, { "tag", tag }, { "folder", i.FolderId }, { "note", i.Note }, { "created", i.Created } }
                 };
             }
         }
@@ -551,26 +600,17 @@ namespace ClipVault
                 return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\u001F", parts.Select(p => p ?? "\u0000").ToArray()))));
         }
 
-        // ---------------- document encoding ----------------
-        // A document is { data: bytes, state, updated }. data = 1 flag byte + payload, where the payload is the
+        // ---------------- entry encoding ----------------
+        // An entry is { data, state, updated }. data = base64 of 1 flag byte + payload, where the payload is the
         // gzip-compressed JSON of the entry's fields, encrypted (flag 2) or not (flag 1). state/updated stay
         // readable: they're needed to merge, and say nothing about the content.
 
-        Dictionary<string, object> Update(string path, Dictionary<string, object> fields, long updated, byte[] enc, byte[] mac)
+        Dictionary<string, object> Entry(string path, Dictionary<string, object> fields, long updated, byte[] enc, byte[] mac)
         {
             byte[] packed = Gzip(Encoding.UTF8.GetBytes(json.Serialize(fields)));
             byte[] data = enc == null ? new byte[] { 1 }.Concat(packed).ToArray() : new byte[] { 2 }.Concat(Seal(path, packed, enc, mac)).ToArray();
-            var doc = new Dictionary<string, object> { { "data", Bytes(data) }, { "state", Str("active") }, { "updated", Int(updated) } };
-            return new Dictionary<string, object> { { "update", new Dictionary<string, object> { { "name", DocName(path) }, { "fields", doc } } } };
+            return new Dictionary<string, object> { { "data", Convert.ToBase64String(data) }, { "state", "active" }, { "updated", updated } };
         }
-
-        Dictionary<string, object> Marker(string path, string state, long at)
-        {
-            var doc = new Dictionary<string, object> { { "state", Str(state) }, { "updated", Int(at) } };
-            return new Dictionary<string, object> { { "update", new Dictionary<string, object> { { "name", DocName(path) }, { "fields", doc } } } };
-        }
-
-        Dictionary<string, object> Delete(string path) { return new Dictionary<string, object> { { "delete", DocName(path) } }; }
 
         Dictionary<string, object> Decode(string path, Dictionary<string, object> raw)
         {
@@ -580,9 +620,9 @@ namespace ClipVault
             if (data[0] == 1) packed = data.Skip(1).ToArray();
             else if (data[0] == 2)
             {
-                if (encKey == null) throw new SyncException("This account's data is encrypted. Enter your sync passphrase.");
+                if (encKey == null) throw new SyncException("The cloud data is encrypted. Enter your sync passphrase.");
                 packed = Open(path, data.Skip(1).ToArray(), encKey, macKey);
-                if (packed == null) throw new SyncException("Some synced data couldn't be decrypted. If the passphrase was changed on another PC, sign out and sign in again.");
+                if (packed == null) throw new SyncException("Some synced data couldn't be decrypted.");
             }
             else throw new SyncException("This synced data was made by a newer ClipVault. Update ClipVault.");
             return json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(Gunzip(packed)));
@@ -603,165 +643,109 @@ namespace ClipVault
             using (var ms = new MemoryStream()) { gz.CopyTo(ms); return ms.ToArray(); }
         }
 
-        // ---------------- Firestore values ----------------
-
-        static Dictionary<string, object> Str(string s)
-        {
-            return s == null ? new Dictionary<string, object> { { "nullValue", null } } : new Dictionary<string, object> { { "stringValue", s } };
-        }
-        static Dictionary<string, object> Int(long v) { return new Dictionary<string, object> { { "integerValue", v.ToString() } }; }
-        static Dictionary<string, object> Bytes(byte[] b) { return new Dictionary<string, object> { { "bytesValue", Convert.ToBase64String(b) } }; }
-
         static string GetStr(Dictionary<string, object> f, string key)
         {
             object v;
-            if (f == null || !f.TryGetValue(key, out v)) return null;
-            var d = v as Dictionary<string, object>;
-            string s = d != null && d.ContainsKey("stringValue") ? (string)d["stringValue"] : null;
+            string s = f != null && f.TryGetValue(key, out v) ? v as string : null;
             return string.IsNullOrEmpty(s) && key != "text" ? null : s; // empty tag/folder/name means "none"
         }
 
         static long GetLong(Dictionary<string, object> f, string key)
         {
             object v;
-            if (f == null || !f.TryGetValue(key, out v)) return 0;
-            var d = v as Dictionary<string, object>;
-            long n;
-            return d != null && d.ContainsKey("integerValue") && long.TryParse(d["integerValue"].ToString(), out n) ? n : 0;
+            return f != null && f.TryGetValue(key, out v) && v != null ? Convert.ToInt64(v) : 0;
         }
 
         static byte[] GetBytes(Dictionary<string, object> f, string key)
         {
-            object v;
-            if (f == null || !f.TryGetValue(key, out v)) return null;
-            var d = v as Dictionary<string, object>;
-            return d != null && d.ContainsKey("bytesValue") ? Convert.FromBase64String((string)d["bytesValue"]) : null;
+            string s = GetStr(f, key);
+            return s == null ? null : Convert.FromBase64String(s);
         }
 
-        // ---------------- Firebase REST ----------------
+        // ---------------- server ----------------
 
-        string DocsBase { get { return "https://firestore.googleapis.com/v1/projects/" + ProjectId + "/databases/(default)/documents"; } }
-        string DocName(string path) { return "projects/" + ProjectId + "/databases/(default)/documents/users/" + S.SyncUid + "/" + path; }
-
-        Dictionary<string, object> GetMeta()
+        /// <summary>The whole cloud copy: { version, id, meta: { mode, salt, iter, check }, docs: { path: entry } }.</summary>
+        class Snapshot
         {
-            EnsureToken();
-            try { var r = Request("GET", DocsBase + "/users/" + S.SyncUid + "/" + MetaPath, null, null, true); return r.ContainsKey("fields") ? (Dictionary<string, object>)r["fields"] : null; }
+            public string Id;   // random, made when the cloud copy is first created
+            public string Raw;  // exactly as read, to notice changes by another PC
+            public Dictionary<string, object> Meta;
+            public Dictionary<string, Dictionary<string, object>> Docs = new Dictionary<string, Dictionary<string, object>>();
+            public string Mode { get { return GetStr(Meta, "mode"); } }
+        }
+
+        /// <summary>Reads the cloud copy; null when there is none yet.</summary>
+        Snapshot Load()
+        {
+            string raw;
+            try { raw = Request("GET", null); }
             catch (NotFound) { return null; }
-        }
-
-        /// <summary>Raw documents of a collection: path -> raw Firestore fields.</summary>
-        List<KeyValuePair<string, Dictionary<string, object>>> ListRaw(string collection)
-        {
-            var docs = new List<KeyValuePair<string, Dictionary<string, object>>>();
-            string pageToken = null;
-            do
+            Snapshot snap = null;
+            long version = 0;
+            try
             {
-                string url = DocsBase + "/users/" + S.SyncUid + "/" + collection + "?pageSize=300" + (pageToken != null ? "&pageToken=" + Uri.EscapeDataString(pageToken) : "");
-                var r = Request("GET", url, null, null, true);
-                object arr;
-                if (r.TryGetValue("documents", out arr))
-                    foreach (Dictionary<string, object> d in (IEnumerable)arr)
-                    {
-                        string name = (string)d["name"];
-                        var fields = d.ContainsKey("fields") ? (Dictionary<string, object>)d["fields"] : new Dictionary<string, object>();
-                        docs.Add(new KeyValuePair<string, Dictionary<string, object>>(collection + "/" + name.Substring(name.LastIndexOf('/') + 1), fields));
-                    }
-                object next;
-                pageToken = r.TryGetValue("nextPageToken", out next) ? (string)next : null;
-            } while (pageToken != null);
-            return docs;
-        }
-
-        List<RemoteDoc> List(string collection)
-        {
-            return ListRaw(collection).Select(kv =>
-            {
-                string state = GetStr(kv.Value, "state") ?? "active";
-                return new RemoteDoc
+                var r = json.Deserialize<Dictionary<string, object>>(raw);
+                version = GetLong(r, "version");
+                if (version == FormatVersion)
                 {
-                    Path = kv.Key, Id = kv.Key.Substring(kv.Key.IndexOf('/') + 1), State = state, Updated = GetLong(kv.Value, "updated"),
-                    Fields = state == "active" ? Decode(kv.Key, kv.Value) : new Dictionary<string, object>()
-                };
-            }).ToList();
+                    snap = new Snapshot { Id = GetStr(r, "id"), Raw = raw, Meta = (Dictionary<string, object>)r["meta"] };
+                    foreach (var kv in (Dictionary<string, object>)r["docs"]) snap.Docs[kv.Key] = (Dictionary<string, object>)kv.Value;
+                }
+            }
+            catch (Exception ex) { Log.Write(ex); snap = null; }
+            if (version > FormatVersion) throw new SyncException("The cloud data was made by a newer ClipVault. Update ClipVault.");
+            if (snap == null || snap.Id == null || (snap.Mode != "plain" && snap.Mode != "aes")) throw new SyncException("The cloud data couldn't be read. Nothing was changed.");
+            return snap;
         }
 
-        void Commit(List<object> writes)
+        void Save(Snapshot snap)
         {
-            for (int i = 0; i < writes.Count; i += 400) // Firestore allows up to 500 writes per commit
-                Request("POST", DocsBase + ":commit", json.Serialize(new Dictionary<string, object> { { "writes", writes.Skip(i).Take(400).ToList() } }), "application/json", true);
-        }
-
-        void EnsureToken()
-        {
-            if (!SignedIn) throw new SyncException("Sign in first.");
-            if (idToken != null && DateTime.UtcNow < idExpires.AddMinutes(-2)) return;
-            var r = Post("https://securetoken.googleapis.com/v1/token?key=" + ApiKey,
-                "grant_type=refresh_token&refresh_token=" + Uri.EscapeDataString(refreshToken), "application/x-www-form-urlencoded", false);
-            idToken = (string)r["id_token"];
-            refreshToken = (string)r["refresh_token"];
-            idExpires = DateTime.UtcNow.AddSeconds(int.Parse(r["expires_in"].ToString()));
-            S.SyncToken = Protect(refreshToken);
-            store.SaveSettings();
+            byte[] body = Encoding.UTF8.GetBytes(json.Serialize(new Dictionary<string, object> {
+                { "version", FormatVersion }, { "id", snap.Id }, { "meta", snap.Meta }, { "docs", snap.Docs } }));
+            if (body.Length > MaxBytes) throw new SyncException("Your pinned text is too large to sync (the limit is 16 MB). Nothing was sent.");
+            Request("PUT", body);
         }
 
         class NotFound : Exception { }
 
-        Dictionary<string, object> Post(string url, string body, string type, bool auth) { return Request("POST", url, body, type, auth); }
-
-        Dictionary<string, object> Request(string method, string url, string body, string contentType, bool auth)
+        string Request(string method, byte[] body)
         {
+            if (string.IsNullOrEmpty(apiKey)) throw new SyncException("Enter the API key first.");
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = method;
             req.Timeout = 30000;
             req.ReadWriteTimeout = 30000;
-            if (auth) req.Headers["Authorization"] = "Bearer " + idToken;
-            if (body != null)
-            {
-                byte[] b = Encoding.UTF8.GetBytes(body);
-                req.ContentType = contentType;
-                req.ContentLength = b.Length;
-                using (var s = req.GetRequestStream()) s.Write(b, 0, b.Length);
-            }
+            req.AllowAutoRedirect = false;
+            req.Headers["Authorization"] = "Bearer " + apiKey;
             try
             {
+                if (body != null)
+                {
+                    req.ContentType = "application/json";
+                    req.ContentLength = body.Length;
+                    using (var s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                }
                 using (var resp = (HttpWebResponse)req.GetResponse())
                 using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
                 {
-                    string text = rd.ReadToEnd();
-                    return text.Trim().Length == 0 ? new Dictionary<string, object>() : json.Deserialize<Dictionary<string, object>>(text);
+                    if ((int)resp.StatusCode >= 300) throw new SyncException("The sync server gave an unexpected answer.");
+                    return rd.ReadToEnd();
                 }
             }
             catch (WebException ex)
             {
-                string text = "";
-                if (ex.Response != null) using (var rd = new StreamReader(ex.Response.GetResponseStream())) text = rd.ReadToEnd();
                 var http = ex.Response as HttpWebResponse;
-                if (http != null && http.StatusCode == HttpStatusCode.NotFound && method == "GET" && url.Contains("/documents/")) throw new NotFound();
-                throw new SyncException(Friendly(ex, text));
+                if (http == null) throw new SyncException("Couldn't reach the sync server. Check your internet connection.");
+                string text;
+                using (var rd = new StreamReader(http.GetResponseStream(), Encoding.UTF8)) text = rd.ReadToEnd();
+                // Only the server's own "no such key" means there's no data yet; any other 404 must not look like an empty cloud.
+                if (http.StatusCode == HttpStatusCode.NotFound && text.Contains("no such key")) throw new NotFound();
+                if (http.StatusCode == HttpStatusCode.Unauthorized) throw new SyncException("The sync server doesn't accept this API key.");
+                if (http.StatusCode == HttpStatusCode.Forbidden)
+                    throw new SyncException(text.Contains("read-only") ? "This API key is read-only: it can Pull but not Push." : "This API key isn't for ClipVault.");
+                Log.Write("Sync error: " + ex.Message + " " + text);
+                throw new SyncException("Sync server error (" + (int)http.StatusCode + "). Try again in a moment.");
             }
-        }
-
-        string Friendly(WebException ex, string body)
-        {
-            string code = "";
-            try
-            {
-                var e = (Dictionary<string, object>)json.Deserialize<Dictionary<string, object>>(body)["error"];
-                code = (e.ContainsKey("message") ? e["message"] : "") + " " + (e.ContainsKey("status") ? e["status"] : "");
-            }
-            catch { }
-            if (ex.Response == null) return "Couldn't reach the sync server. Check your internet connection.";
-            if (code.Contains("INVALID_LOGIN_CREDENTIALS") || code.Contains("INVALID_PASSWORD") || code.Contains("EMAIL_NOT_FOUND")) return "Wrong email or password.";
-            if (code.Contains("EMAIL_EXISTS")) return "An account with this email already exists. Use Sign in.";
-            if (code.Contains("WEAK_PASSWORD")) return "The password must be at least 6 characters.";
-            if (code.Contains("INVALID_EMAIL")) return "That email address isn't valid.";
-            if (code.Contains("TOO_MANY_ATTEMPTS")) return "Too many attempts. Wait a few minutes and try again.";
-            if (code.Contains("TOKEN_EXPIRED") || code.Contains("INVALID_REFRESH_TOKEN") || code.Contains("USER_NOT_FOUND") || code.Contains("USER_DISABLED")) return "Your sign-in expired. Sign in again.";
-            if (code.Contains("PERMISSION_DENIED")) return "The sync server refused the request (an entry may be too large).";
-            if (code.Contains("RESOURCE_EXHAUSTED") || code.Contains("QUOTA")) return "The sync server is over its free daily limit. Try again tomorrow.";
-            Log.Write("Sync error: " + ex.Message + " " + body);
-            return "Sync error: " + (code.Trim().Length > 0 ? code.Trim() : ex.Message);
         }
 
         // ---------------- local secret storage (Windows DPAPI, this user only) ----------------
