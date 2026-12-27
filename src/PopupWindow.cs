@@ -275,10 +275,11 @@ namespace ClipVault
 
     public class PopupWindow : Window
     {
-        const string AllTab = Listing.All, TextTab = Listing.Text, ImagesTab = Listing.Images, FilesTab = Listing.Files;
+        const string AllTab = Listing.All, TextTab = Listing.Text, ImagesTab = Listing.Images, FilesTab = Listing.Files, SyncedTab = Listing.Synced;
 
         readonly Store store;
         readonly ClipboardService clipboard;
+        readonly SyncService sync;
         readonly ObservableCollection<object> view = new ObservableCollection<object>(); // ItemVM, FolderVM or HeaderVM
         readonly Dictionary<string, FolderVM> folderVms = new Dictionary<string, FolderVM>();
         readonly HeaderVM foldersHeader = new HeaderVM("Folders");
@@ -309,6 +310,7 @@ namespace ClipVault
         {
             this.store = store;
             this.clipboard = clipboard;
+            this.sync = sync;
             clipboard.Captured += delegate { copiedSinceShown = true; };
             sync.Arrived += delegate { copiedSinceShown = true; };
 
@@ -344,6 +346,10 @@ namespace ClipVault
             list.ItemTemplateSelector = new CardTemplateSelector(
                 (DataTemplate)list.Resources["ItemCard"], (DataTemplate)list.Resources["FolderCard"], (DataTemplate)list.Resources["HeaderRow"]);
             SetupFolders();
+            Find<Image>("EmptySignInIcon").Source = SettingsPage.MyAppsIcon();
+            Find<Button>("EmptySignIn").Click += async delegate { await sync.StartSync(); };
+            Find<Button>("EmptyCancel").Click += delegate { sync.CancelSignIn(); };
+            sync.Changed += () => Dispatcher.BeginInvoke(new Action(() => { if (IsVisible && currentTab == SyncedTab) Rebuild(); }));
 
             Find<Button>("ClearAll").Click += delegate { store.ClearUnpinned(); };
             settingsPage = new SettingsPage(store, sync);
@@ -593,7 +599,7 @@ namespace ClipVault
         int TabOrder(string key)
         {
             if (key == null) return 1000; // emoji tab sits on the far right
-            var keys = new List<string> { AllTab, TextTab, ImagesTab, FilesTab };
+            var keys = new List<string> { AllTab, TextTab, ImagesTab, FilesTab, SyncedTab };
             keys.AddRange(store.Index.Tags);
             int i = keys.IndexOf(key);
             return i < 0 ? 0 : i;
@@ -882,8 +888,9 @@ namespace ClipVault
             AddTab("Text", TextTab, "\uE8D2");     // font "A"
             AddTab("Images", ImagesTab, "\uEB9F"); // photo
             AddTab("Files", FilesTab, "\uE8B7");   // folder
+            AddTab("Synced", SyncedTab, "\uE753"); // cloud
             foreach (var t in store.Index.Tags) AddTab(t, t, null); // your tags: their icon if they have one, else their name
-            if (currentTab != null && currentTab != AllTab && currentTab != TextTab && currentTab != ImagesTab && currentTab != FilesTab
+            if (!Listing.IsBuiltIn(currentTab) && currentTab != SyncedTab
                 && !store.Index.Tags.Contains(currentTab)) currentTab = AllTab;
         }
 
@@ -898,8 +905,11 @@ namespace ClipVault
                 if (icon != null) { icon.Margin = new Thickness(2, 0, 2, 0); content = icon; }
             }
             var rb = new RadioButton { Content = content, ToolTip = isTag ? label + " (right-click to change icon)" : label, GroupName = "tabs", Style = (Style)Application.Current.Resources["Tab"], IsChecked = key == currentTab };
+            rb.Padding = new Thickness(7, 0, 7, 0); // so that the built-in tabs and three tags with an icon fit
+            System.Windows.Automation.AutomationProperties.SetName(rb, label);
+            if (key == currentTab) rb.Loaded += delegate { rb.BringIntoView(); };
             if (isTag) rb.MouseRightButtonUp += (s, e) => { TagIcons.ShowPicker(rb, store, key); e.Handled = true; };
-            rb.Checked += delegate { SelectTab(key); };
+            rb.Checked += delegate { SelectTab(key); rb.BringIntoView(); };
             tabs.Children.Add(rb);
         }
 
@@ -1086,7 +1096,7 @@ namespace ClipVault
         bool InThisTab(Folder f)
         {
             string tab = store.TabOf(f);
-            return tab == null ? currentTab == AllTab : tab == currentTab;
+            return tab == null ? currentTab == AllTab || currentTab == SyncedTab : tab == currentTab; // Synced has no folders of its own
         }
 
         /// <summary>Items in a folder (for the current tab) plus its sub-folders.</summary>
@@ -1227,7 +1237,7 @@ namespace ClipVault
                 {
                     if (mode == "new")
                     {
-                        var f = store.AddFolder(name, currentFolder, currentTab == AllTab ? null : currentTab);
+                        var f = store.AddFolder(name, currentFolder, currentTab == AllTab || currentTab == SyncedTab ? null : currentTab);
                         if (f != null && move != null) store.MoveToFolder(move, f.Id);
                     }
                     else
@@ -1270,7 +1280,9 @@ namespace ClipVault
             // Search (top level only) looks everywhere, including inside folders; otherwise show this level.
             string q = currentFolder == null ? search.Text.Trim() : "";
             bool searching = q.Length > 0;
+            bool synced = currentTab == SyncedTab, signedIn = sync.State == SyncState.SignedIn;
             var wanted = new List<object>(Listing.Items(store.Index.Items, currentTab, currentFolder, searching, Store.Now)
+                .Where(i => !synced || (signedIn && !sync.IsTooBig(i)))
                 .Select(i => vms[i.Id])
                 .Where(vm => vm.Matches(q)));
 
@@ -1279,7 +1291,7 @@ namespace ClipVault
             foreach (var dead in folderVms.Keys.Where(k => !liveFolders.Contains(k)).ToList()) folderVms.Remove(dead);
             foreach (var f in store.Index.Folders) if (!folderVms.ContainsKey(f.Id)) folderVms[f.Id] = new FolderVM(f);
             foreach (var fvm in folderVms.Values) fvm.Refresh(CountIn(fvm.Folder.Id));
-            if (!searching)
+            if (!searching && !synced) // Synced shows what is in the folders itself
             {
                 var subs = store.Index.Folders.Where(f => f.ParentId == currentFolder && (currentFolder != null || InThisTab(f)))
                     .OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase).Select(f => (object)folderVms[f.Id]).ToList();
@@ -1306,13 +1318,24 @@ namespace ClipVault
 
             bool emoji = emojiScroll.Visibility == Visibility.Visible;
             emptyPanel.Visibility = !emoji && !view.Any(v => !(v is HeaderVM)) ? Visibility.Visible : Visibility.Collapsed;
-            Find<TextBlock>("EmptyIcon").Text = currentFolder != null ? "\uE8B7" : "\uE77F";
+            Find<TextBlock>("EmptyIcon").Text = currentFolder != null ? "\uE8B7" : synced ? "\uE753" : "\uE77F";
+            bool signingIn = sync.State == SyncState.SigningIn, ask = synced && !signedIn;
+            ShowIf("EmptySignIn", ask && !signingIn);
+            ShowIf("EmptyCancel", ask && signingIn);
+            ShowIf("EmptyProblem", ask && sync.Problem != null);
+            Find<TextBlock>("EmptySignInText").Text = sync.StartText;
+            Find<TextBlock>("EmptyProblem").Text = sync.Problem ?? "";
+            emptyText.MaxWidth = synced ? 236 : double.PositiveInfinity; // no last word alone on a line
             emptyText.Text = currentFolder != null ? "This folder is empty.\nDrag items here, or use an item's Tag menu \u203A Move to folder."
+                : ask ? (signingIn ? "Continue in My Apps" : sync.About)
                 : q.Length > 0 ? "No matches for \u201C" + q + "\u201D."
                 : currentTab == AllTab ? "Nothing here yet.\nCopy something with Ctrl+C and it will show up here."
+                : synced ? "Nothing synced yet.\nPin something here or on another device and it will show up here."
                 : store.Index.Tags.Contains(currentTab) ? "Nothing tagged " + currentTab + " yet.\nUse the pin button on an item and choose \u201C" + currentTab + "\u201D."
                 : "Nothing here yet.";
         }
+
+        void ShowIf(string name, bool on) { Find<FrameworkElement>(name).Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
 
         bool InTab(ClipItem i) { return Listing.Has(currentTab, i); }
 

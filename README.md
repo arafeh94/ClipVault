@@ -9,6 +9,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Notes on pinned items.** Click **⋯** and then the note button (or press **F2**) to write why you kept it. Search finds notes too, and pasting never includes them.
 - **The newest on top.** A pin that comes from another device goes to the top of the list too, by when it arrived, also when it has a tag or is in a folder. After a week, or **Clear all**, it is only among your pins.
 - **Search** and **All / Text / Images / Files** tabs.
+- **Synced** tab (the cloud): everything that is the same on all your devices, whatever tag or folder it has, the last pinned on top.
 - **Emoji picker** with full-color Windows emoji, search and recently used.
 - **Card actions.** Click **⋯** on a card to slide out:
   - **Ask Claude**: sends the item to your latest Claude Code conversation (`claude --continue "<item>"`)

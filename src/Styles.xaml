@@ -96,12 +96,13 @@
     <Style x:Key="Tab" TargetType="RadioButton">
         <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
         <Setter Property="FontSize" Value="14" />
+        <Setter Property="Padding" Value="10,0" />
         <Setter Property="Focusable" Value="False" />
         <Setter Property="Foreground" Value="{DynamicResource Fg2Brush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="10,0" Height="32" Margin="0,0,2,0">
+                    <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}" Height="32" Margin="0,0,2,0">
                         <Grid>
                             <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" />
                             <Border x:Name="Pill" Height="3" Width="16" CornerRadius="1.5" VerticalAlignment="Bottom" Margin="0,0,0,1"

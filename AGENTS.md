@@ -118,6 +118,7 @@ Signing in, the key, the queue of unsent changes and the connection are all the 
 - `ClipItem.Arrived` = when a pin came from another device: it is then among the copied items in All, Text and Images for 7 days or until Clear all.
   Only a pin that wasn't here gets it, never an edit, the first sync, `ReceiveEverything`, or one last changed over 7 days ago. It is not synced.
   The phone app follows the same rules: keep them alike.
+- `ClipItem.PinnedAt` = when it was pinned here or came here: the order of the Synced tab. It is not synced either.
 - An item can arrive before its tag or folder: `Index.Unresolved` keeps what it points to. Doubles made on two devices become one, the smaller id stays.
 - The code is public: **never put a key or an address with personal data in the code, docs or commits**.
 - Test: `python test/sync/run.py [--shots folder]` after `build.ps1`. It never touches the installed ClipVault or its data.

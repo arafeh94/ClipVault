@@ -109,9 +109,24 @@ namespace ClipVault
                 return store.Settings.SyncEnded ? SyncState.SignedOutElsewhere : SyncState.SignedOut;
             }
         }
+        /// <summary>What to say while not signed in, and on the button under it: the same in Settings and on the Synced tab.</summary>
+        public string About
+        {
+            get
+            {
+                var state = State;
+                return state == SyncState.NoMyApps ? "Syncing needs My Apps on this PC. Install it, then come back here."
+                    : state == SyncState.SignedOutElsewhere ? "This PC was signed out. Everything you pinned is still here."
+                    : "Your pins, tags and folders, the same on all your devices.";
+            }
+        }
+        public string StartText { get { return State == SyncState.NoMyApps ? "Get My Apps" : "Sign in with My Apps"; } }
+        /// <summary>What that button does.</summary>
+        public Task StartSync() { return State == SyncState.NoMyApps ? OpenMyApps() : SignIn(); }
         public CloudStatus Status { get { return cloud.Status; } }
         public int NotSent { get { return cloud.NotSent + PicturesToSend().Count; } }
         public int TooBig { get { return tooBig.Count; } }
+        public bool IsTooBig(ClipItem item) { return tooBig.Contains("items/" + item.Id); }
         public string Name { get { return string.IsNullOrEmpty(cloud.Name) ? cloud.Email : cloud.Name; } }
         public string Email { get { return cloud.Email; } }
         /// <summary>Why the last try to sign in didn't work, or null.</summary>
@@ -426,7 +441,7 @@ namespace ClipVault
                     if (item == null) item = store.AddFromSync(d.Id, text, created);
                     else if (store.GetText(item) != text) store.UpdateText(item, text);
                 }
-                if (!here) item.Arrived = Arrival(d.At);
+                if (!here) { item.Arrived = Arrival(d.At); item.PinnedAt = item.Arrived > 0 ? item.Arrived : Math.Min(d.At, Store.Now); }
                 item.Pinned = true;
                 item.Tag = Refer(d.Path + "|tag", Str(f, "tag"));
                 item.FolderId = Refer(d.Path + "|folder", Str(f, "folder"));

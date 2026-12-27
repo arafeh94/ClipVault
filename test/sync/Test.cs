@@ -110,6 +110,8 @@ static class T
         Check("Text and Images too, Files has none", Show(all, Listing.Text, now: now) == "came, before, last week, own pin" && Show(all, Listing.Images, now: now) == "photo" && Show(all, Listing.Files, now: now) == "file");
         Check("a tag's tab and a folder stay as they were", Show(all, "Work", now: now) == "tagged" && Show(all, "Work", "f", now: now) == "came" && Show(all, Listing.All, "f", now: now) == "in it");
         Check("search finds everything once", Show(all, searching: true, now: now) == "file, photo, came, before, last week, own pin, tagged, in it");
+        own.PinnedAt = now - 30; came.PinnedAt = now - 10; photo.PinnedAt = now - 5; tagged.PinnedAt = now - 40; older.PinnedAt = now - 50; var filed = pin("pinned file", -1); filed.Kind = ItemKind.Files;
+        Check("Synced: every pinned text and picture, the last pinned on top", Show(all.Concat(new[] { filed }), Listing.Synced, now: now) == "photo, came, own pin, tagged, in it");
         all.Add(copy("newer", 5)); Check("a newer copy goes above it", Show(all, now: now + 10).StartsWith("newer, file, photo, came, before"));
         came.Created = now + 20; Check("copying it again brings it up", Show(all, now: now + 30).StartsWith("came, newer")); came.Created = now - 90 * day;
         Check("after a week it is only a pin", Show(all, now: now - 10 + 7 * day - 1).Contains("came") && Show(all, now: now + 7 * day) == "newer, file, before, last week, own pin, photo");
@@ -123,7 +125,7 @@ static class T
             string.Join(",", new[] { "own", "second", "first", "long-ago" }.Select(id => "{\"Id\":\"" + id + "\",\"Kind\":1,\"Created\":7,\"Pinned\":true,\"Hash\":\"I:" + id + "\",\"Note\":\"why\",\"Updated\":8}").ToArray()) + "],\"Tags\":[\"Work\"],\"Folders\":[]}");
         Action<string, double> jpg = (id, days) => { var f = Path.Combine(root, "items", id + ".jpg"); File.WriteAllText(f, "x"); File.SetLastWriteTimeUtc(f, DateTime.UtcNow.AddDays(-days)); };
         jpg("first", 2); jpg("second", 1); jpg("long-ago", 8); s.Load();
-        Check("an older history opens whole", s.Index.Items.Count == 5 && s.Index.Tags.Count == 1 && s.Index.Items.All(i => i.Arrived == 0) && s.Index.Items[1].Note == "why" && s.Index.Items[1].Updated == 8);
+        Check("an older history opens whole", s.Index.Items.Count == 5 && s.Index.Tags.Count == 1 && s.Index.Items.All(i => i.Arrived == 0) && s.Index.Items[1].Note == "why" && s.Index.Items[1].Updated == 8 && s.Index.Items[1].PinnedAt == 8);
         s.ShowEarlierArrivals(); s = new Store(root); s.Load();
         Check("pictures that came lately are on top once, the last one first", Show(s.Index.Items) == "second, first, copy, own, long-ago" && s.Index.Items[1].Updated == 8);
         s.ClearUnpinned(); s.ShowEarlierArrivals(); Check("and not again", s.Index.Items.Count == 4 && s.Index.Items.All(i => i.Arrived == 0));
@@ -137,8 +139,10 @@ static class T
         Check("Clear all ends it for what came before", NothingArrived(a) && NothingArrived(b));
         Ui(() => { var f = a.Store.AddFolder("Letters", null, "Work"); sent = a.Store.AddText("sent", null, null); sent.Created = Store.Now - 90 * day; a.Store.SetPin(sent, true, "Work"); a.Store.MoveToFolder(sent, f.Id); });
         Until("a pin with a tag and a folder arrives", () => b.Has("sent") && there("sent").FolderId != null && there("sent").Tag != null); Check("and is on top, though it was copied long ago", Ask(top) == "sent, copied here" && Ask(() => there("sent").Created == sent.Created));
-        Check("not where it was pinned", NothingArrived(a));
+        Check("not where it was pinned", NothingArrived(a)); Check("first on Synced in both places", Ask(() => Show(a.Store.Index.Items, Listing.Synced).StartsWith("sent, ") && Show(b.Store.Index.Items, Listing.Synced).StartsWith("sent, ")));
         Ui(() => b.Store.AddText("newer", null, null)); long came = Ask(() => there("sent").Arrived); Ui(() => a.Store.SetNote(sent, "a note")); Until("a note on it arrives", () => there("sent").Note == "a note");
+        Ui(() => a.Store.SetNote(a.Item("from the pc"), "again")); Until(null, () => b.Item("from the pc").Note == "again"); Check("Synced keeps its order after an edit", Ask(() => Show(a.Store.Index.Items, Listing.Synced).StartsWith("sent, ") && Show(b.Store.Index.Items, Listing.Synced).StartsWith("sent, ")));
+        Ui(() => a.Store.SetNote(a.Item("from the pc"), "why I kept it")); Until(null, () => b.Item("from the pc").Note == "why I kept it");
         Check("and doesn't bring it up again", Ask(() => there("sent").Arrived) == came && Ask(top) == "newer, sent, copied here");
         Ui(() => b.Store.SetNote(there("sent"), "seen")); Until("an answer goes back", () => sent.Note == "seen"); Check("without when it came", NothingArrived(a));
         Ui(() => { var x = a.Store.AddText("old pin", null, null); a.Store.SetPin(x, true, null); x.Updated -= 8 * day; var y = a.Store.AddText("clock ahead", null, null); y.Created += day; a.Store.SetPin(y, true, null); });
@@ -232,14 +236,17 @@ static class T
         ClipItem i = null; Ui(() => { i = pc.Store.AddPreparedImage(pc.Store.PrepareImage(png, 1128, 416)); pc.Store.SetPin(i, true, null); }); return i;
     }
 
-    /// <summary>The real panel with made-up things, far off the screen.</summary>
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnableWindow(IntPtr window, bool on);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+
+    /// <summary>The real panel with made-up things, far off the screen. Disabled for Windows, so it can never take the keyboard from whoever uses this PC.</summary>
     static void Panel(string folder)
     {
-        var phone = new Pc("phone", "Kim"); var pc = new Pc("panel", "Kim"); PopupWindow w = null; FrameworkElement root = null;
+        var phone = new Pc("phone", "Kim"); var pc = new Pc("panel", "Kim"); PopupWindow w = null; FrameworkElement root = null; var hwnd = IntPtr.Zero;
         Ui(() =>
         {
             foreach (var t in new[] { "Bank", "Code", "Links" }) pc.Store.AddTag(t); pc.Store.SetTagIcon("Bank", "glyph:E72E"); pc.Store.SetTagIcon("Code", "glyph:E756"); pc.Store.SetTagIcon("Links", "glyph:E71B");
-            w = new PopupWindow(pc.Store, new ClipboardService(pc.Store), pc.Sync) { ShowActivated = false }; w.Show(); root = (FrameworkElement)w.Content;
+            w = new PopupWindow(pc.Store, new ClipboardService(pc.Store), pc.Sync) { ShowActivated = false }; hwnd = new System.Windows.Interop.WindowInteropHelper(w).EnsureHandle(); EnableWindow(hwnd, false); w.Show(); root = (FrameworkElement)w.Content;
         });
         Action<int> tab = n => Ui(() => ((RadioButton)((StackPanel)root.FindName("Tabs")).Children[n]).IsChecked = true);
         Action<string> shot = name =>
@@ -255,12 +262,18 @@ static class T
                 });
             }
         };
-        phone.SignIn(); pc.SignIn(); Until(null, () => phone.Quiet && pc.Quiet);
+        Func<string> says = () => ((UIElement)root.FindName("Empty")).IsVisible ? ((TextBlock)root.FindName("EmptyText")).Text : null; Func<string, Button> button = n => (Button)root.FindName(n); Action<string> press = n => Ui(() => button(n).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+        phone.SignIn(); tab(4); Check("Synced asks to sign in", Ask(() => says() == pc.Sync.About && button("EmptySignIn").IsVisible)); shot("synced-signed-out");
+        pc.MyApps.Go.Reset(); press("EmptySignIn"); Until("and waits for My Apps", () => says() == "Continue in My Apps" && button("EmptyCancel").IsVisible && !button("EmptySignIn").IsVisible); shot("synced-waiting");
+        press("EmptyCancel"); Until("cancel goes back", () => button("EmptySignIn").IsVisible); pc.MyApps.Go.Set(); press("EmptySignIn"); Until("signed in from the tab", () => pc.Quiet && says() != null && says().StartsWith("Nothing synced yet") && !button("EmptySignIn").IsVisible); shot("synced-empty"); tab(0);
         pc.Pin("A pin made on this PC."); Photo(phone, false); Until(null, () => pc.Store.Index.Items.Count(i => i.Kind == ItemKind.Image) == 1);
         phone.Pin("Gate B12, boarding from 14:20.\nSeats 18A and 18B.", "Travel"); Until(null, () => pc.Has("Gate B12, boarding from 14:20.\nSeats 18A and 18B."));
         Ui(() => { pc.Store.AddText("Paint for the hall: warm white, 5 litres, matt.", null, null); pc.Store.AddText("https://example.com/recipes/lentil-soup", null, null); });
         Photo(phone, true); Until(null, () => pc.Store.Index.Items.Count(i => i.Kind == ItemKind.Image) == 2);
-        shot("all"); tab(2); shot("images");
+        shot("all"); tab(2); shot("images"); tab(4); shot("synced");
+        Check("Synced shows all four, also the tagged one", Ask(() => ((ListBox)root.FindName("List")).Items.Count) == 4);
+        Ui(() => { foreach (var t in new[] { "Home:E80F", "Letters:E715", "Saved:E734" }) { pc.Store.AddTag(t.Split(':')[0]); pc.Store.SetTagIcon(t.Split(':')[0], "glyph:" + t.Split(':')[1]); } }); Thread.Sleep(300); tab(10); shot("many-tags");
+        Check("the panel never had the keyboard", Ask(() => !w.IsActive && !w.IsKeyboardFocusWithin) && GetForegroundWindow() != hwnd);
         Ui(() => { w.Close(); Theme.Force = null; Theme.Apply(); }); phone.Close(); pc.Close();
     }
 

@@ -30,6 +30,7 @@ namespace ClipVault
         [DataMember] public string Note;           // why it was kept, or null; only pinned items show it (kept while unpinned, back on the next pin)
         [DataMember] public string FolderId;       // null = not in a folder; items in folders are always pinned
         [DataMember] public long Updated;          // UTC ticks of the last change that matters for sync (pin, edit, tag, folder)
+        [DataMember] public long PinnedAt;         // UTC ticks when it was pinned, or came here pinned. Not synced; an edit doesn't change it
         [DataMember] public long Arrived;          // UTC ticks when this pin came from another device, or 0. Only this PC knows it: it is never synced
     }
 
@@ -165,6 +166,7 @@ namespace ClipVault
             foreach (var i in Index.Items) if (i.FolderId != null && !folderIds.Contains(i.FolderId)) i.FolderId = null;
             foreach (var f in Index.Folders) if (f.ParentId != null && !folderIds.Contains(f.ParentId)) f.ParentId = null;
             Index.Items.RemoveAll(i => i == null || i.Id == null);
+            foreach (var i in Index.Items) if (i.Pinned && i.PinnedAt == 0) i.PinnedAt = i.Updated > 0 ? i.Updated : i.Created; // from before 1.10
             Settings = Read<Settings>(Path.Combine(Root, "settings.json")) ?? new Settings();
             if (Settings.RecentEmoji == null) Settings.RecentEmoji = new List<string>();
             // Claude Code never remembers trust for the home folder and would ask every time,
@@ -314,6 +316,7 @@ namespace ClipVault
         {
             if (string.IsNullOrWhiteSpace(tag)) tag = null; // "no tag" is always null, never ""
             if (!pinned && item.Pinned && item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "unpinned");
+            if (pinned && !item.Pinned) item.PinnedAt = Now;
             item.Pinned = pinned;
             item.Tag = pinned ? tag : null;
             if (!pinned) { item.FolderId = null; item.Arrived = 0; } // unpinning takes an item out of its folder and makes it like any other copy
@@ -400,7 +403,7 @@ namespace ClipVault
             if (string.IsNullOrEmpty(folderId)) folderId = null;
             if (item.FolderId == folderId && (folderId == null || item.Pinned)) return;
             item.FolderId = folderId;
-            if (folderId != null) item.Pinned = true;
+            if (folderId != null && !item.Pinned) { item.Pinned = true; item.PinnedAt = Now; }
             item.Updated = Now;
             Commit();
         }

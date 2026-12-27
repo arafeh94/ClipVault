@@ -334,11 +334,16 @@ namespace ClipVault
         T F<T>(string name) where T : class { return Root.FindName(name) as T; }
         void Show(string name, bool on) { F<FrameworkElement>(name).Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
 
-        void SetupSync()
+        public static System.Windows.Media.ImageSource MyAppsIcon()
         {
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("MyApps.png"))
-                F<Image>("SyncIcon").Source = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
-            F<Button>("SyncSignIn").Click += async delegate { if (sync.State == SyncState.NoMyApps) await sync.OpenMyApps(); else await sync.SignIn(); };
+                return System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        }
+
+        void SetupSync()
+        {
+            F<Image>("SyncIcon").Source = MyAppsIcon();
+            F<Button>("SyncSignIn").Click += async delegate { await sync.StartSync(); };
             F<Button>("SyncCancel").Click += delegate { sync.CancelSignIn(); };
             F<Button>("SyncSignOut").Click += async delegate { await sync.SignOut(); };
             F<Button>("SyncOpen").Click += async delegate { await sync.OpenMyApps(); };
@@ -350,12 +355,10 @@ namespace ClipVault
         void RefreshSync()
         {
             var state = sync.State;
-            F<TextBlock>("SyncAbout").Text = state == SyncState.NoMyApps ? "Syncing needs My Apps on this PC. Install it, then come back here."
-                : state == SyncState.SignedOutElsewhere ? "This PC was signed out. Everything you pinned is still here."
-                : "Your pins, tags and folders, the same on all your devices.";
+            F<TextBlock>("SyncAbout").Text = sync.About;
             Show("SyncAbout", state != SyncState.SignedIn);
             Show("SyncSignIn", state != SyncState.SignedIn && state != SyncState.SigningIn);
-            F<TextBlock>("SyncSignInText").Text = state == SyncState.NoMyApps ? "Get My Apps" : "Sign in with My Apps";
+            F<TextBlock>("SyncSignInText").Text = sync.StartText;
             Show("SyncAccount", state == SyncState.SignedIn);
             Show("SyncWaiting", state == SyncState.SigningIn);
             Wait(state == SyncState.SigningIn);
