@@ -55,8 +55,8 @@ ClipVault skips clipboard content that apps mark as private (password managers u
 
 ## Sync (optional)
 
-Sync keeps your **pinned text, tags (with built-in icons) and folders** the same on all your devices. Images, files, unpinned history and
-settings stay on each PC. It's **off until you sign in**.
+Sync keeps your **pinned text and pictures, tags (with built-in icons) and folders** the same on all your devices. A picture stays as it is
+where you pinned it; the others get a small copy (JPEG, at most 1600 px). Files, unpinned history and settings stay on each PC. It's **off until you sign in**.
 
 1. Install [My Apps](https://is.gd/appstor), and ClipVault from it.
 2. **Win+V → ⚙ → Sync → Sign in with My Apps**, then **Allow**.

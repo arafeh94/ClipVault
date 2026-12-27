@@ -19,8 +19,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("ClipVault")]
 [assembly: AssemblyProduct("ClipVault")]
 [assembly: AssemblyDescription("Clipboard history for Windows")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 
 namespace ClipVault
 {
@@ -352,7 +352,7 @@ namespace ClipVault
             var state = sync.State;
             F<TextBlock>("SyncAbout").Text = state == SyncState.NoMyApps ? "Syncing needs My Apps on this PC. Install it, then come back here."
                 : state == SyncState.SignedOutElsewhere ? "This PC was signed out. Everything you pinned is still here."
-                : "Your pinned text, tags and folders, the same on all your devices.";
+                : "Your pins, tags and folders, the same on all your devices.";
             Show("SyncAbout", state != SyncState.SignedIn);
             Show("SyncSignIn", state != SyncState.SignedIn && state != SyncState.SigningIn);
             F<TextBlock>("SyncSignInText").Text = state == SyncState.NoMyApps ? "Get My Apps" : "Sign in with My Apps";

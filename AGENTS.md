@@ -98,7 +98,7 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
 | `src/Store.cs` | History storage (`%LOCALAPPDATA%\ClipVault\index.json`, `items\`) |
 | `src/PopupWindow.cs` | Popup UI logic |
 | `src/Theme.cs` | Theme colors, icons, Ask Claude launcher |
-| `src/SyncService.cs` | Automatic sync of pinned text, tags and folders: finds what changed in the store and hands it to the SDK, and applies what other devices changed. Newer change wins. |
+| `src/SyncService.cs` | Automatic sync of pinned text and pictures, tags and folders: finds what changed in the store and hands it to the SDK, and applies what other devices changed. Newer change wins. |
 | `src/MyAppsCloud.cs` | The My Apps SDK, copied from github.com/arafeh94/myapps-sdk (`windows/MyAppsCloud.cs`, commit 29916a5). **Don't edit it here**: change it there and copy it again. |
 | `src/Emoji.cs`, `src/Emojis.txt` | Color emoji rendering and the emoji list |
 
@@ -112,6 +112,7 @@ Signing in, the key, the queue of unsent changes and the connection are all the 
 
 - One thing is one item: `i:{id}`, `t:{id}` or `f:{id}` with JSON `{ kind: "item" | "tag" | "folder" | "unpinned", ... }`; deleted things have none. The ids are
   readable on the server, so they stay random.
+- Pictures: kind `image`, the hash of the original and a small JPEG (`src/Pictures.cs`), sent one at a time. A picture that came from another device keeps that JPEG beside its .png as `{id}.jpg` and is passed on as it is.
 - `Index.Synced` = fingerprint of what was last sent or received, `Index.Tombstones` = removals not handed to the SDK yet.
 - An item can arrive before its tag or folder: `Index.Unresolved` keeps what it points to. Doubles made on two devices become one, the smaller id stays.
 - The code is public: **never put a key or an address with personal data in the code, docs or commits**.

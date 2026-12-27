@@ -33,7 +33,9 @@ namespace ClipVault
         readonly Dictionary<string, long> looked = new Dictionary<string, long>(); // path -> Updated when it was last compared, so unchanged texts aren't read again
         readonly HashSet<string> tooBig = new HashSet<string>();
         CancellationTokenSource signingIn;
-        bool sending, again, signingOut;
+        readonly Dictionary<string, string> cannot = new Dictionary<string, string>(); // pictures that can't be made small enough -> their fingerprint
+        readonly DispatcherTimer nextPicture;
+        bool sending, again, signingOut, shrinking;
 
         /// <summary>Something the Sync card shows has changed.</summary>
         public event Action Changed;
@@ -53,7 +55,11 @@ namespace ClipVault
             cloud.SendEverything += () =>
             {
                 List<CloudChange> all = null;
-                ui.Invoke(new Action(() => all = Collect(true)));
+                ui.Invoke(new Action(() =>
+                {
+                    foreach (var i in store.Index.Items.Where(x => x.Kind == ItemKind.Image)) store.Index.Synced.Remove("items/" + i.Id); // they follow a few at a time, after what the account has is here
+                    all = Collect(true);
+                }));
                 cloud.Save(all);
                 Later(store.Save);
             };
@@ -63,13 +69,20 @@ namespace ClipVault
                 store.SaveSettings();
                 Tell();
             });
-            cloud.StatusChanged += s => Later(Tell);
+            cloud.StatusChanged += s => Later(() => { Tell(); if (s == CloudStatus.UpToDate) SendPicture(); });
             soon = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromMilliseconds(400) };
             soon.Tick += delegate { Look(); };
+            nextPicture = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromMilliseconds(1500) };
+            nextPicture.Tick += delegate { SendPicture(); };
             store.Changed += LookSoon;
         }
 
-        public void Start() { cloud.Start(); LookSoon(); }
+        public void Start()
+        {
+            if (!store.Settings.PicturesSync) { cloud.ReceiveEverything(); store.Settings.PicturesSync = true; store.SaveSettings(); }
+            cloud.Start();
+            LookSoon();
+        }
 
         void Later(Action a) { ui.BeginInvoke(a); }
         void Tell() { if (Changed != null) Changed(); }
@@ -93,7 +106,7 @@ namespace ClipVault
             }
         }
         public CloudStatus Status { get { return cloud.Status; } }
-        public int NotSent { get { return cloud.NotSent; } }
+        public int NotSent { get { return cloud.NotSent + PicturesToSend().Count; } }
         public int TooBig { get { return tooBig.Count; } }
         public string Name { get { return string.IsNullOrEmpty(cloud.Name) ? cloud.Email : cloud.Name; } }
         public string Email { get { return cloud.Email; } }
@@ -140,6 +153,7 @@ namespace ClipVault
         public void Dispose()
         {
             soon.Stop();
+            nextPicture.Stop();
             store.Changed -= LookSoon;
             CancelSignIn();
             if (cloud.IsSignedIn && !sending) { var last = Collect(false); if (last.Count > 0) { cloud.Save(last); store.Save(); } } // copied and closed at once: sent next time
@@ -163,7 +177,55 @@ namespace ClipVault
                 finally { sending = false; }
                 if (again) { again = false; LookSoon(); }
             }
+            SendPicture();
             Tell();
+        }
+
+        /// <summary>Pinned pictures the account doesn't have as they are now.</summary>
+        List<string> PicturesToSend()
+        {
+            var list = new List<string>();
+            if (!cloud.IsSignedIn) return list;
+            foreach (var i in store.Index.Items.Where(x => x.Kind == ItemKind.Image && x.Pinned))
+            {
+                string path = "items/" + i.Id, hash = Find(path).Hash, known;
+                if (store.Index.Synced.TryGetValue(path, out known) && known == hash) continue;
+                if (cannot.TryGetValue(path, out known) && known == hash) continue;
+                list.Add(path);
+            }
+            return list;
+        }
+
+        /// <summary>Makes the small copy of one picture at a time and sends it. A few wait at most: what waits is written to disk as a whole each time.</summary>
+        async void SendPicture()
+        {
+            nextPicture.Stop();
+            if (shrinking || !cloud.IsSignedIn || cloud.FirstTime) return;
+            var path = PicturesToSend().OrderByDescending(UpdatedOf).FirstOrDefault();
+            if (path == null) return;
+            if (cloud.NotSent >= 8) { if (cloud.Status == CloudStatus.UpToDate || cloud.Status == CloudStatus.Connecting) nextPicture.Start(); return; } // otherwise it goes on when the server is back
+            shrinking = true;
+            try
+            {
+                var item = store.Index.Items.First(i => i.Id == path.Substring(6));
+                string png = store.FilePath(item, ".png"), came = store.FilePath(item, ".jpg");
+                string data = await Task.Run(() =>
+                {
+                    try { var b = File.Exists(came) ? File.ReadAllBytes(came) : Pictures.Small(png); return b == null ? null : Convert.ToBase64String(b); }
+                    catch (Exception ex) { Log.Write("Sync: a picture couldn't be read: " + ex.Message); return null; }
+                });
+                var e = Find(path); // it can have changed meanwhile
+                if (e == null || !cloud.IsSignedIn) return;
+                if (data == null) { cannot[path] = e.Hash; tooBig.Add(path); return; }
+                tooBig.Remove(path);
+                e.Fields["data"] = data;
+                string text = json.Serialize(e.Fields);
+                store.Index.Synced[path] = e.Hash;
+                try { await Task.Run(() => cloud.Save(new[] { new CloudChange { Id = IdOf(path), Text = text, ChangedAt = Time(e.Updated) } })); store.Save(); }
+                catch (Exception ex) { Log.Write(ex); store.Index.Synced.Remove(path); cannot[path] = e.Hash; }
+            }
+            finally { shrinking = false; Tell(); }
+            Later(SendPicture);
         }
 
         /// <summary>The changes to send, marked as sent. Removals come first, so something pinned again right after wins.</summary>
@@ -204,7 +266,7 @@ namespace ClipVault
             public string Path, Id, Kind; // kind: item, tag, folder, unpinned, or null when it was deleted
             public long At;
             public Dictionary<string, object> Fields;
-            public int Order { get { return Path[0] == 'i' ? (Kind == "item" ? 3 : 0) : Kind == null ? (Path[0] == 'f' ? 4 : 5) : Path[0] == 't' ? 1 : 2; } }
+            public int Order { get { return Path[0] == 'i' ? (Kind == "item" || Kind == "image" ? 3 : 0) : Kind == null ? (Path[0] == 'f' ? 4 : 5) : Path[0] == 't' ? 1 : 2; } }
         }
 
         void Receive(IList<CloudChange> list)
@@ -218,7 +280,7 @@ namespace ClipVault
                 {
                     try { d.Fields = json.Deserialize<Dictionary<string, object>>(c.Text); d.Kind = Str(d.Fields, "kind"); }
                     catch (Exception ex) { if (!(ex is ArgumentException || ex is InvalidOperationException)) throw; Log.Write(ex); continue; }
-                    if (d.Kind != (d.Path[0] == 'i' ? "item" : d.Path[0] == 't' ? "tag" : "folder") && !(d.Kind == "unpinned" && d.Path[0] == 'i')) { Log.Write("Sync: unknown kind " + d.Kind); continue; }
+                    if (d.Kind != (d.Path[0] == 'i' ? "item" : d.Path[0] == 't' ? "tag" : "folder") && !((d.Kind == "unpinned" || d.Kind == "image") && d.Path[0] == 'i')) { Log.Write("Sync: unknown kind " + d.Kind); continue; }
                 }
                 docs.Add(d);
             }
@@ -262,11 +324,11 @@ namespace ClipVault
         /// </summary>
         bool Twin(Doc d)
         {
-            if (d.Kind == "item")
+            if (d.Kind == "item" || d.Kind == "image")
             {
                 if (store.Index.Items.Any(i => i.Id == d.Id)) return false; // in the history, not pinned
-                string hash = Store.TextHash(Str(d.Fields, "text") ?? "");
-                var twin = store.Index.Items.FirstOrDefault(i => i.Kind == ItemKind.Text && i.Hash == hash);
+                string hash = d.Kind == "image" ? ImageHash(d.Fields) : Store.TextHash(Str(d.Fields, "text") ?? "");
+                var twin = store.Index.Items.FirstOrDefault(i => i.Hash == hash);
                 if (twin == null) return false;
                 if (!twin.Pinned) { store.ChangeId(twin, d.Id); return false; }
                 bool newer = d.At > twin.Updated;
@@ -340,10 +402,22 @@ namespace ClipVault
             }
             else
             {
-                string text = Str(f, "text") ?? "";
                 var item = store.Index.Items.FirstOrDefault(i => i.Id == d.Id);
-                if (item == null) item = store.AddFromSync(d.Id, text, Num(f, "created"));
-                else if (store.GetText(item) != text) store.UpdateText(item, text);
+                if (item != null && (item.Kind == ItemKind.Image) != (d.Kind == "image")) return;
+                if (d.Kind == "image")
+                {
+                    if (item == null || item.Hash != ImageHash(f))
+                    {
+                        try { item = store.PutImageFromSync(d.Id, ImageHash(f), Convert.FromBase64String(Str(f, "data") ?? ""), Num(f, "created")); }
+                        catch (Exception ex) { if (!(ex is FormatException || ex is ArgumentException || ex is System.Runtime.InteropServices.ExternalException)) throw; Log.Write("Sync: a picture couldn't be read: " + ex.Message); return; }
+                    }
+                }
+                else
+                {
+                    string text = Str(f, "text") ?? "";
+                    if (item == null) item = store.AddFromSync(d.Id, text, Num(f, "created"));
+                    else if (store.GetText(item) != text) store.UpdateText(item, text);
+                }
                 item.Pinned = true;
                 item.Tag = Refer(d.Path + "|tag", Str(f, "tag"));
                 item.FolderId = Refer(d.Path + "|folder", Str(f, "folder"));
@@ -445,7 +519,7 @@ namespace ClipVault
             return updated;
         }
 
-        /// <summary>A pinned text, tag or folder as it is now, or null when it isn't here (or not pinned).</summary>
+        /// <summary>A pinned text or picture, tag or folder as it is now, or null when it isn't here (or not pinned).</summary>
         Entity Find(string path)
         {
             string id = path.Substring(path.IndexOf('/') + 1);
@@ -462,19 +536,23 @@ namespace ClipVault
                 return f == null ? null : Make(path, new Dictionary<string, object> { { "kind", "folder" }, { "name", f.Name }, { "parent", Reference(path + "|parent", f.ParentId) },
                     { "tab", Reference(path + "|tab", f.Tab == null ? null : store.TagId(f.Tab)) }, { "created", f.Created } });
             }
-            var i = store.Index.Items.FirstOrDefault(x => x.Id == id && x.Kind == ItemKind.Text && x.Pinned);
+            var i = store.Index.Items.FirstOrDefault(x => x.Id == id && x.Kind != ItemKind.Files && x.Pinned);
+            if (i != null && i.Kind == ItemKind.Image) // without the picture itself: that is added when it is sent
+                return Make(path, new Dictionary<string, object> { { "kind", "image" }, { "hash", i.Hash.Substring(2).ToLowerInvariant() }, { "tag", Reference(path + "|tag", i.Tag == null ? null : store.TagId(i.Tag)) },
+                    { "folder", Reference(path + "|folder", i.FolderId) }, { "note", i.Note }, { "created", i.Created } });
             return i == null ? null : Make(path, new Dictionary<string, object> { { "kind", "item" }, { "text", store.GetText(i) ?? "" }, { "tag", Reference(path + "|tag", i.Tag == null ? null : store.TagId(i.Tag)) },
                 { "folder", Reference(path + "|folder", i.FolderId) }, { "note", i.Note }, { "created", i.Created } });
         }
 
         Entity Make(string path, Dictionary<string, object> fields) { return new Entity { Fields = fields, Hash = Hash(fields), Updated = UpdatedOf(path) }; }
         static string HashOf(Doc d) { return Hash(d.Fields); }
+        static string ImageHash(Dictionary<string, object> f) { return "I:" + (Str(f, "hash") ?? "").ToUpperInvariant(); }
 
         /// <summary>A fingerprint of what counts as a change. When it was copied doesn't.</summary>
         static string Hash(Dictionary<string, object> fields)
         {
             string kind = Str(fields, "kind");
-            var parts = (kind == "tag" ? new[] { "name", "icon" } : kind == "folder" ? new[] { "name", "parent", "tab" } : new[] { "text", "tag", "folder", "note" }).Select(k => Str(fields, k) ?? "\u0000");
+            var parts = (kind == "tag" ? new[] { "name", "icon" } : kind == "folder" ? new[] { "name", "parent", "tab" } : kind == "image" ? new[] { "hash", "tag", "folder", "note" } : new[] { "text", "tag", "folder", "note" }).Select(k => Str(fields, k) ?? "\u0000");
             using (var sha = SHA1.Create()) return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(kind + "\u001F" + string.Join("\u001F", parts.ToArray()))));
         }
 

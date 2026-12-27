@@ -13,7 +13,7 @@ FW = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319"
 work = Path(tempfile.mkdtemp(prefix="clipvault-sync-")); server = None; code = 1
 try:
     shutil.copy(REPO / "bin/ClipVault.exe", work)
-    refs = [f"-r:{FW}/WPF/{x}.dll" for x in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"-r:{FW}/System.Xaml.dll", f"-r:{work}/ClipVault.exe", "-r:System.Web.Extensions.dll"]
+    refs = [f"-r:{FW}/WPF/{x}.dll" for x in ("PresentationCore", "PresentationFramework", "WindowsBase")] + [f"-r:{FW}/System.Xaml.dll", f"-r:{work}/ClipVault.exe", "-r:System.Web.Extensions.dll", "-r:System.Drawing.dll"]
     subprocess.run([FW / "csc.exe", "-nologo", "-codepage:65001", "-langversion:5", f"-out:{work}/test.exe", *refs, HERE / "Test.cs"], check=True)
     server = subprocess.Popen(["node", MYAPPS / "cloud/test/sdk-windows/serve.js"], stdout=subprocess.PIPE, text=True)
     at = json.loads(server.stdout.readline() or sys.exit("The server did not start"))

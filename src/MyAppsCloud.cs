@@ -90,6 +90,8 @@ namespace MyAppsSdk
         }
 
         public bool IsSignedIn { get { lock (gate) return key != null; } }
+        /// <summary>Everything the account has is still on its way to this PC for the first time.</summary>
+        public bool FirstTime { get { lock (gate) return key != null && fresh; } }
         public string Name { get { lock (gate) return name; } }
         public string Email { get { lock (gate) return email; } }
         public CloudStatus Status { get { lock (gate) return status; } }
@@ -138,6 +140,9 @@ namespace MyAppsSdk
 
         long Now() { return Ms(DateTime.UtcNow) + clock; }
         static long Ms(DateTime t) { return (long)(t.ToUniversalTime() - Epoch).TotalMilliseconds; }
+
+        /// <summary>Everything the account has comes again. For a new version of an app that understands more than the one before it.</summary>
+        public void ReceiveEverything() { lock (gate) { if (key == null || fresh) return; last = 0; fresh = true; asked = true; WriteState(); } wake.Set(); }
 
         // ---------------------------------------------------------------- signing in and out
 

@@ -79,6 +79,7 @@ namespace ClipVault
         [DataMember] public double UiScale = 1.0;   // 1.0 = same size as the Windows clipboard panel
         [DataMember] public List<string> RecentEmoji = new List<string>();
         [DataMember] public bool SyncEnded;         // this PC was signed out from another device
+        [DataMember] public bool PicturesSync;      // the pictures that versions before 1.9 passed over were asked for
 
         [OnDeserializing]
         void Defaults(StreamingContext c) { MaxItems = 500; StartWithWindows = true; UiScale = 1.0; RecentEmoji = new List<string>(); }
@@ -264,7 +265,7 @@ namespace ClipVault
 
         public void Delete(ClipItem item)
         {
-            if (item.Kind == ItemKind.Text) MarkGone("items/" + item.Id, "deleted");
+            if (item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "deleted");
             RemoveFiles(item, true);
             Commit();
         }
@@ -309,7 +310,7 @@ namespace ClipVault
         public void SetPin(ClipItem item, bool pinned, string tag)
         {
             if (string.IsNullOrWhiteSpace(tag)) tag = null; // "no tag" is always null, never ""
-            if (!pinned && item.Pinned && item.Kind == ItemKind.Text) MarkGone("items/" + item.Id, "unpinned");
+            if (!pinned && item.Pinned && item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "unpinned");
             item.Pinned = pinned;
             item.Tag = pinned ? tag : null;
             if (!pinned) item.FolderId = null; // unpinning takes an item out of its folder
@@ -427,7 +428,7 @@ namespace ClipVault
         void RemoveFiles(ClipItem item, bool removeFromIndex)
         {
             if (removeFromIndex) Index.Items.Remove(item);
-            foreach (var ext in new[] { ".png", ".txt", ".html", ".rtf" }) TryDelete(FilePath(item, ext));
+            foreach (var ext in new[] { ".png", ".jpg", ".txt", ".html", ".rtf" }) TryDelete(FilePath(item, ext));
         }
 
         int batch;
@@ -481,10 +482,24 @@ namespace ClipVault
             return item;
         }
 
-        /// <summary>Gives a local item the id the cloud already uses for the same text (no duplicate).</summary>
+        /// <summary>
+        /// Adds a pinned picture that came from the cloud, or replaces the one with this id. The hash is that of the original on the other
+        /// device. What came is kept beside the PNG as .jpg, and passed on as it is: making it small again would only make it worse.
+        /// </summary>
+        public ClipItem PutImageFromSync(string id, string hash, byte[] jpeg, long created)
+        {
+            var item = Index.Items.FirstOrDefault(i => i.Id == id) ?? new ClipItem { Id = id, Kind = ItemKind.Image, Created = created, Pinned = true };
+            var size = Pictures.ToPng(jpeg, FilePath(item, ".png"));
+            File.WriteAllBytes(FilePath(item, ".jpg"), jpeg);
+            item.Hash = hash; item.Width = size.Width; item.Height = size.Height;
+            if (!Index.Items.Contains(item)) Index.Items.Insert(0, item);
+            return item;
+        }
+
+        /// <summary>Gives a local item the id the cloud already uses for the same text or picture (no duplicate).</summary>
         public void ChangeId(ClipItem item, string newId)
         {
-            foreach (var ext in new[] { ".png", ".txt", ".html", ".rtf" })
+            foreach (var ext in new[] { ".png", ".jpg", ".txt", ".html", ".rtf" })
             {
                 string from = FilePath(item, ext);
                 if (File.Exists(from)) File.Move(from, Path.Combine(ItemsDir, newId + ext));

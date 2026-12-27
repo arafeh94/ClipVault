@@ -42,6 +42,12 @@ sealed class Pc
     public void Close() { T.Ui(() => Sync.Dispose()); }
     public void SignIn() { T.Ui(() => { var go = Sync.SignIn(); }); T.Until(null, () => Sync.State == SyncState.SignedIn); }
     public ClipItem Pin(string text, string tag = null) { ClipItem i = null; T.Ui(() => { i = Store.AddText(text, null, null); Store.SetPin(i, true, tag); }); return i; }
+    public ClipItem PinPicture(int w, int h, System.Drawing.Color c)
+    {
+        byte[] png; using (var b = new System.Drawing.Bitmap(w, h)) using (var ms = new MemoryStream()) { b.SetPixel(3, 3, c); b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); png = ms.ToArray(); }
+        ClipItem i = null; T.Ui(() => { i = Store.AddPreparedImage(Store.PrepareImage(png, w, h)); Store.SetPin(i, true, null); }); return i;
+    }
+    public ClipItem ById(string id) { return Store.Index.Items.FirstOrDefault(i => i.Id == id && i.Pinned); }
     public ClipItem Item(string text) { return Store.Index.Items.FirstOrDefault(i => Store.GetText(i) == text); }
     public bool Has(string text) { var i = Item(text); return i != null && i.Pinned; }
     public bool Quiet { get { return Sync.Status == CloudStatus.UpToDate && Sync.NotSent == 0; } }
@@ -49,7 +55,7 @@ sealed class Pc
     public string All()
     {
         Func<string, string> folder = id => { var f = Store.FindFolder(id); return f == null ? "-" : Store.FolderPath(f); };
-        return string.Join("\n", Store.Index.Items.Where(i => i.Pinned && i.Kind == ItemKind.Text).Select(i => i.Id + " " + Store.GetText(i).Length + " " + i.Hash + " tag " + (i.Tag ?? "-").ToLowerInvariant() + " in " + folder(i.FolderId) + " note " + (i.Note ?? "-"))
+        return string.Join("\n", Store.Index.Items.Where(i => i.Pinned && i.Kind != ItemKind.Files).Select(i => i.Id + " " + (Store.GetText(i) ?? "").Length + " " + i.Hash + " tag " + (i.Tag ?? "-").ToLowerInvariant() + " in " + folder(i.FolderId) + " note " + (i.Note ?? "-"))
             .Concat(Store.Index.Tags.Select(t => "tag " + t.ToLowerInvariant() + " " + Store.TagId(t) + " " + (Store.TagIcon(t) ?? "-"))).Concat(Store.Index.Folders.Select(f => "folder " + folder(f.Id) + " " + f.Id + " " + (Store.TabOf(f) ?? "-").ToLowerInvariant())).OrderBy(x => x, StringComparer.Ordinal).ToArray());
     }
 }
@@ -119,12 +125,23 @@ static class T
         Until("changes wait", () => a.Sync.NotSent == 3 && b.Sync.NotSent == 3); a.Close(); a.Open(); Check("also after closing ClipVault", Ask(() => a.Sync.NotSent == 3 && a.Sync.State == SyncState.SignedIn)); Control("/up");
         Until("and arrive later, the newer one wins", () => a.Has("offline there") && b.Has("offline here") && a.Item("from the pc").Note == "newer" && b.Item("from the pc").Note == "newer", 60); Same("the same after being away", a, b); Check("pinned in both places is there once", Ask(() => a.Store.Index.Items.Count(i => a.Store.GetText(i) == "in both") == 1));
 
+        // Pictures: the original stays where it was pinned, the others get a small copy
+        var red = System.Drawing.Color.Red; var pic = a.PinPicture(3200, 1000, red); Until("a pinned picture arrives", () => b.ById(pic.Id) != null); Same("the same with a picture", a, b);
+        Check("it arrives small and on white, the original stays", Ask(() => { using (var s = new System.Drawing.Bitmap(b.Store.FilePath(b.ById(pic.Id), ".png"))) using (var o = System.Drawing.Image.FromFile(a.Store.FilePath(pic, ".png"))) return s.Width == 1600 && s.Height == 500 && b.ById(pic.Id).Width == 1600 && s.GetPixel(800, 250).R > 250 && o.Width == 3200; }));
+        var came = File.ReadAllBytes(b.Store.FilePath(pic, ".jpg")); Ui(() => b.Store.SetNote(b.ById(pic.Id), "seen")); Until("a note on it goes back", () => a.Store.Index.Items.First(i => i.Id == pic.Id).Note == "seen"); Same("the same with its note", a, b);
+        var twice = a.PinPicture(50, 50, red); Until(null, () => b.ById(twice.Id) != null); Ui(() => b.Store.Delete(b.ById(twice.Id))); Until("deleting a picture", () => a.ById(twice.Id) == null);
+        for (var i = 1; i <= 20; i++) a.PinPicture(100 + i, 90, red); Until("twenty pictures", () => b.Store.Index.Items.Count(i => i.Pinned && i.Kind == ItemKind.Image) == 21, 60); Same("the same with twenty", a, b);
+        // A PC that had a version without pictures: it passed over them
+        b.Close(); Ui(() => { foreach (var i in b.Store.Index.Items.Where(x => x.Kind == ItemKind.Image).ToList()) { b.Store.Index.Items.Remove(i); b.Store.Index.Synced.Remove("items/" + i.Id); } b.Store.Settings.PicturesSync = false; b.Store.Save(); b.Store.SaveSettings(); });
+        b.Open(); Until("the first start of this version gets them", () => b.Store.Index.Items.Count(i => i.Pinned && i.Kind == ItemKind.Image) == 21, 60); Same("the same after the update", a, b);
+        Check("a picture is passed on as it came", File.ReadAllBytes(b.Store.FilePath(pic, ".jpg")).SequenceEqual(came));
+
         // Many, over several pages, with folders and tags that arrive after what is in them
         Ui(() => a.Store.Batch(() => { a.Store.AddTag("Many"); var f = a.Store.AddFolder("Box", null, "Many"); for (var i = 0; i < 1200; i++) { var x = a.Store.AddText("many " + i, null, null); a.Store.SetPin(x, true, "Many"); a.Store.MoveToFolder(x, f.Id); x.Updated -= TimeSpan.FromHours(2).Ticks; } }));
-        Until("1200 pins", () => b.Store.Index.Items.Count(i => i.Pinned && i.Text.StartsWith("many ")) == 1200, 60); Same("with their folder and tag", a, b);
+        Until("1200 pins", () => b.Store.Index.Items.Count(i => i.Pinned && i.Text != null && i.Text.StartsWith("many ")) == 1200, 60); Same("with their folder and tag", a, b);
         var c = new Pc("third", "ann"); c.SignIn(); Same("a new PC gets it all", a, b, c); Check("nothing waits for a folder", Ask(() => c.Store.Index.Unresolved.Count == 0 && c.Store.Index.Items.Count(i => i.FolderId != null && i.Tag == "Many") == 1200));
 
-        a.Pin(new string('\u0645', 300000)); Until("too big is told, not sent", () => a.Sync.TooBig == 1 && a.Quiet); Ui(() => a.Store.Delete(a.Store.Index.Items.First(i => i.Pinned && i.Text.Length == 2000 && i.Text[0] == '\u0645'))); Until("until it is gone", () => a.Sync.TooBig == 0);
+        a.Pin(new string('\u0645', 300000)); Until("too big is told, not sent", () => a.Sync.TooBig == 1 && a.Quiet); Ui(() => a.Store.Delete(a.Store.Index.Items.First(i => i.Pinned && i.Text != null && i.Text.Length == 2000 && i.Text[0] == '\u0645'))); Until("until it is gone", () => a.Sync.TooBig == 0);
 
         // Signing out
         var had = Ask(() => a.All()); Ui(() => { var go = a.Sync.SignOut(); }); Until("signing out", () => a.Sync.State == SyncState.SignedOut && !a.Store.Settings.SyncEnded); Check("keeps every pin", Ask(() => a.All()) == had);
