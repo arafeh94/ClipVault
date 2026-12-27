@@ -19,8 +19,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("ClipVault")]
 [assembly: AssemblyProduct("ClipVault")]
 [assembly: AssemblyDescription("Clipboard history for Windows")]
-[assembly: AssemblyVersion("1.10.0.0")]
-[assembly: AssemblyFileVersion("1.10.0.0")]
+[assembly: AssemblyVersion("1.10.1.0")]
+[assembly: AssemblyFileVersion("1.10.1.0")]
 
 namespace ClipVault
 {
@@ -175,7 +175,7 @@ namespace ClipVault
                 using (var k = Registry.CurrentUser.OpenSubKey(RunKey, true))
                 {
                     if (k == null) return;
-                    if (enabled) k.SetValue("ClipVault", "\"" + Assembly.GetExecutingAssembly().Location + "\" --startup");
+                    if (enabled) k.SetValue("ClipVault", "\"" + (File.Exists(Installer.Exe) ? Installer.Exe : Assembly.GetExecutingAssembly().Location) + "\" --startup"); // never a download that is about to be deleted
                     else if (k.GetValue("ClipVault") != null) k.DeleteValue("ClipVault");
                 }
             }

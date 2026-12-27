@@ -41,7 +41,7 @@ namespace ClipVault
                 bool update = File.Exists(Exe);
                 StopRunningCopy();
                 Directory.CreateDirectory(Dir);
-                File.Copy(me, Exe, true);
+                CopyOver(me, Exe, 15000);
                 // Drop the "downloaded from the internet" mark from the installed copy, so Windows only warns
                 // about the unsigned download once (when it's first opened), not at every sign-in.
                 DeleteFile(Exe + ":Zone.Identifier");
@@ -57,6 +57,18 @@ namespace ClipVault
             }
         }
 
+        /// <summary>Replaces a program's file. The old copy lets go of its lock before its process has ended, and a virus
+        /// scanner may still be reading the file, so this tries again for a while when the file is in use.</summary>
+        public static void CopyOver(string from, string to, int milliseconds)
+        {
+            for (var since = Stopwatch.StartNew(); ; Thread.Sleep(200))
+            {
+                try { File.Copy(from, to, true); return; }
+                catch (IOException) { if (since.ElapsedMilliseconds >= milliseconds) throw; }
+                catch (UnauthorizedAccessException) { if (since.ElapsedMilliseconds >= milliseconds) throw; } // a program that is still running
+            }
+        }
+
         /// <summary>Asks a running ClipVault to exit (so its exe can be replaced) and waits for it.</summary>
         static void StopRunningCopy()
         {
@@ -64,7 +76,7 @@ namespace ClipVault
             for (int i = 0; i < 50; i++)
             {
                 try { using (Mutex.OpenExisting(@"Local\ClipVault.Singleton")) { } }
-                catch (WaitHandleCannotBeOpenedException) { return; } // no instance left
+                catch (WaitHandleCannotBeOpenedException) { return; } // no instance left; its process may need a moment more, see CopyOver
                 Thread.Sleep(100);
             }
             // Still running after 5 s (e.g. an old version that doesn't know the quit signal): close it.
