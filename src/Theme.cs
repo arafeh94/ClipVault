@@ -14,6 +14,8 @@ namespace ClipVault
     public static class Theme
     {
         public static bool IsDark { get; private set; }
+        /// <summary>Dark or light whatever Windows says, for the pictures the tests take.</summary>
+        public static bool? Force;
         static string appliedKey;
 
         static int ReadDword(string key, string name, int fallback)
@@ -51,7 +53,7 @@ namespace ClipVault
 
         public static void Apply()
         {
-            IsDark = ReadDword(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) == 0;
+            IsDark = Force ?? ReadDword(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) == 0;
             var r = Application.Current.Resources;
             Color accent = Accent();
             string key = IsDark + "|" + accent;

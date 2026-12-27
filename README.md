@@ -7,6 +7,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Text, images, files and folders.** Ctrl+C in Explorer is saved too, and pasting it later copies the files again.
 - **Pin and tag.** Click the pin on any card to pin it (click again to unpin) so it's never removed. Create your own tags (e.g. `CMDS`) and pin items into them, and each tag gets its own tab.
 - **Notes on pinned items.** Click **⋯** and then the note button (or press **F2**) to write why you kept it. Search finds notes too, and pasting never includes them.
+- **The newest on top.** A pin that comes from another device goes to the top of the list too, by when it arrived, also when it has a tag or is in a folder. After a week, or **Clear all**, it is only among your pins.
 - **Search** and **All / Text / Images / Files** tabs.
 - **Emoji picker** with full-color Windows emoji, search and recently used.
 - **Card actions.** Click **⋯** on a card to slide out:

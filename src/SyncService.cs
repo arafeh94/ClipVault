@@ -36,9 +36,12 @@ namespace ClipVault
         readonly Dictionary<string, string> cannot = new Dictionary<string, string>(); // pictures that can't be made small enough -> their fingerprint
         readonly DispatcherTimer nextPicture;
         bool sending, again, signingOut, shrinking;
+        long lastArrival; // so that things arriving together keep their order
 
         /// <summary>Something the Sync card shows has changed.</summary>
         public event Action Changed;
+        /// <summary>Something pinned on another device just came and is on top of the list.</summary>
+        public event Action Arrived;
 
         public SyncService(Store store) : this(store, new CloudOptions()) { }
 
@@ -79,6 +82,7 @@ namespace ClipVault
 
         public void Start()
         {
+            store.ShowEarlierArrivals();
             if (!store.Settings.PicturesSync) { cloud.ReceiveEverything(); store.Settings.PicturesSync = true; store.SaveSettings(); }
             cloud.Start();
             LookSoon();
@@ -285,11 +289,13 @@ namespace ClipVault
                 docs.Add(d);
             }
             if (docs.Count == 0) return;
+            long before = lastArrival;
             store.Batch(() =>
             {
-                foreach (var d in docs.OrderBy(x => x.Order)) Apply(d); // tags and folders before the items in them, and removing them last
+                foreach (var d in docs.OrderBy(x => x.Order).ThenBy(x => x.At)) Apply(d); // tags and folders before the items in them, and removing them last
                 Resolve();
             });
+            if (lastArrival != before && Arrived != null) Arrived();
         }
 
         void Apply(Doc d)
@@ -403,27 +409,41 @@ namespace ClipVault
             else
             {
                 var item = store.Index.Items.FirstOrDefault(i => i.Id == d.Id);
+                bool here = item != null && item.Pinned;           // then this is only an edit, which doesn't bring it up again
+                long created = Math.Min(Num(f, "created"), Store.Now); // the other clock can be ahead
                 if (item != null && (item.Kind == ItemKind.Image) != (d.Kind == "image")) return;
                 if (d.Kind == "image")
                 {
                     if (item == null || item.Hash != ImageHash(f))
                     {
-                        try { item = store.PutImageFromSync(d.Id, ImageHash(f), Convert.FromBase64String(Str(f, "data") ?? ""), Num(f, "created")); }
+                        try { item = store.PutImageFromSync(d.Id, ImageHash(f), Convert.FromBase64String(Str(f, "data") ?? ""), created); }
                         catch (Exception ex) { if (!(ex is FormatException || ex is ArgumentException || ex is System.Runtime.InteropServices.ExternalException)) throw; Log.Write("Sync: a picture couldn't be read: " + ex.Message); return; }
                     }
                 }
                 else
                 {
                     string text = Str(f, "text") ?? "";
-                    if (item == null) item = store.AddFromSync(d.Id, text, Num(f, "created"));
+                    if (item == null) item = store.AddFromSync(d.Id, text, created);
                     else if (store.GetText(item) != text) store.UpdateText(item, text);
                 }
+                if (!here) item.Arrived = Arrival(d.At);
                 item.Pinned = true;
                 item.Tag = Refer(d.Path + "|tag", Str(f, "tag"));
                 item.FolderId = Refer(d.Path + "|folder", Str(f, "folder"));
                 item.Note = Str(f, "note");
                 item.Updated = d.At;
             }
+        }
+
+        /// <summary>
+        /// When a pin that wasn't here came, or 0 when it isn't news: everything the account has comes at once after signing in, and a device
+        /// that signs in later sends its old pins.
+        /// </summary>
+        long Arrival(long changedAt)
+        {
+            long now = Store.Now;
+            if (cloud.FirstTime || now - changedAt >= Listing.ArrivalStays) return 0;
+            return lastArrival = Math.Max(now, lastArrival + 1);
         }
 
         void PutIcon(string tag, Doc d)

@@ -30,6 +30,7 @@ namespace ClipVault
         [DataMember] public string Note;           // why it was kept, or null; only pinned items show it (kept while unpinned, back on the next pin)
         [DataMember] public string FolderId;       // null = not in a folder; items in folders are always pinned
         [DataMember] public long Updated;          // UTC ticks of the last change that matters for sync (pin, edit, tag, folder)
+        [DataMember] public long Arrived;          // UTC ticks when this pin came from another device, or 0. Only this PC knows it: it is never synced
     }
 
     /// <summary>A user folder for pinned items. Folders can contain folders (ParentId).</summary>
@@ -80,6 +81,7 @@ namespace ClipVault
         [DataMember] public List<string> RecentEmoji = new List<string>();
         [DataMember] public bool SyncEnded;         // this PC was signed out from another device
         [DataMember] public bool PicturesSync;      // the pictures that versions before 1.9 passed over were asked for
+        [DataMember] public bool ArrivalsShown;    // the pictures that came before 1.10 were put on top once
 
         [OnDeserializing]
         void Defaults(StreamingContext c) { MaxItems = 500; StartWithWindows = true; UiScale = 1.0; RecentEmoji = new List<string>(); }
@@ -304,6 +306,7 @@ namespace ClipVault
         public void ClearUnpinned()
         {
             foreach (var i in Index.Items.Where(x => !x.Pinned).ToList()) RemoveFiles(i, true);
+            foreach (var i in Index.Items) i.Arrived = 0; // pins that came from another device go back to their own place
             Commit();
         }
 
@@ -313,7 +316,7 @@ namespace ClipVault
             if (!pinned && item.Pinned && item.Kind != ItemKind.Files) MarkGone("items/" + item.Id, "unpinned");
             item.Pinned = pinned;
             item.Tag = pinned ? tag : null;
-            if (!pinned) item.FolderId = null; // unpinning takes an item out of its folder
+            if (!pinned) { item.FolderId = null; item.Arrived = 0; } // unpinning takes an item out of its folder and makes it like any other copy
             item.Updated = Now;
             Commit();
         }
@@ -494,6 +497,23 @@ namespace ClipVault
             item.Hash = hash; item.Width = size.Width; item.Height = size.Height;
             if (!Index.Items.Contains(item)) Index.Items.Insert(0, item);
             return item;
+        }
+
+        /// <summary>
+        /// Once, for the version that began to put what arrives on top: the pictures that came from another device in the last days go there
+        /// too. They are the ones with a .jpg beside them (see PutImageFromSync).
+        /// </summary>
+        public void ShowEarlierArrivals()
+        {
+            if (Settings.ArrivalsShown) return;
+            var came = Index.Items.Where(i => i.Kind == ItemKind.Image && i.Pinned && i.Arrived == 0 && File.Exists(FilePath(i, ".jpg")))
+                .Select(i => new { Item = i, At = File.GetLastWriteTimeUtc(FilePath(i, ".jpg")).Ticks }).Where(x => Now - x.At < Listing.ArrivalStays)
+                .OrderByDescending(x => x.At).Take(10).Reverse().ToList();
+            long at = Now;
+            foreach (var x in came) x.Item.Arrived = at++;
+            if (came.Count > 0) Commit();
+            Settings.ArrivalsShown = true;
+            SaveSettings();
         }
 
         /// <summary>Gives a local item the id the cloud already uses for the same text or picture (no duplicate).</summary>

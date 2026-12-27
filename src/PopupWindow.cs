@@ -275,7 +275,7 @@ namespace ClipVault
 
     public class PopupWindow : Window
     {
-        const string AllTab = "\u0001all", TextTab = "\u0001text", ImagesTab = "\u0001images", FilesTab = "\u0001files";
+        const string AllTab = Listing.All, TextTab = Listing.Text, ImagesTab = Listing.Images, FilesTab = Listing.Files;
 
         readonly Store store;
         readonly ClipboardService clipboard;
@@ -296,7 +296,7 @@ namespace ClipVault
         readonly RadioButton emojiTab;
         IntPtr hwnd, target;
         string currentTab = AllTab;
-        bool copiedSinceShown; // something new was copied: the next Win+V opens on All instead of the last tab
+        bool copiedSinceShown; // something new was copied or came from another device: the next Win+V opens on All instead of the last tab
         bool emojiBuilt, emojiRendering, pasting;
 
         readonly SettingsPage settingsPage;
@@ -310,6 +310,7 @@ namespace ClipVault
             this.store = store;
             this.clipboard = clipboard;
             clipboard.Captured += delegate { copiedSinceShown = true; };
+            sync.Arrived += delegate { copiedSinceShown = true; };
 
             Title = "ClipVault";
             Width = 360;
@@ -1269,11 +1270,7 @@ namespace ClipVault
             // Search (top level only) looks everywhere, including inside folders; otherwise show this level.
             string q = currentFolder == null ? search.Text.Trim() : "";
             bool searching = q.Length > 0;
-            var wanted = new List<object>(store.Index.Items
-                .Where(i => InTab(i) && (searching || i.FolderId == currentFolder))
-                .Where(i => searching || !IsBuiltInTab(currentTab) || i.Tag == null) // tagged items live only in their tag's tab
-                .OrderBy(i => i.Pinned)              // history first, pinned items after it
-                .ThenByDescending(i => i.Created)
+            var wanted = new List<object>(Listing.Items(store.Index.Items, currentTab, currentFolder, searching, Store.Now)
                 .Select(i => vms[i.Id])
                 .Where(vm => vm.Matches(q)));
 
@@ -1317,17 +1314,7 @@ namespace ClipVault
                 : "Nothing here yet.";
         }
 
-        /// <summary>All, Text, Images and Files (as opposed to a tag's tab).</summary>
-        static bool IsBuiltInTab(string tab) { return tab == AllTab || tab == TextTab || tab == ImagesTab || tab == FilesTab; }
-
-        bool InTab(ClipItem i)
-        {
-            if (currentTab == AllTab || currentTab == null) return true;
-            if (currentTab == TextTab) return i.Kind == ItemKind.Text;
-            if (currentTab == ImagesTab) return i.Kind == ItemKind.Image;
-            if (currentTab == FilesTab) return i.Kind == ItemKind.Files;
-            return i.Tag == currentTab;
-        }
+        bool InTab(ClipItem i) { return Listing.Has(currentTab, i); }
 
         static ItemVM VmOf(object source)
         {
