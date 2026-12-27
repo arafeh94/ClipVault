@@ -1,0 +1,15 @@
+{
+  "package": "com.arafeh.clipvault",
+  "name": "ClipVault",
+  "tagline": "Keeps everything you copy",
+  "description": "A private copy history for Windows. Press Win+V to find anything you copied, pin what you use often, and paste it again.",
+  "category": "Tools",
+  "color": "#2B2F47",
+  "windows": {
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1",
+    "exe": "bin/ClipVault.exe",
+    "install": "self",
+    "path": "ClipVault/ClipVault.exe",
+    "minOs": 18362
+  }
+}
