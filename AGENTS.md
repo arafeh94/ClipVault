@@ -98,22 +98,22 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
 | `src/Store.cs` | History storage (`%LOCALAPPDATA%\ClipVault\index.json`, `items\`) |
 | `src/PopupWindow.cs` | Popup UI logic |
 | `src/Theme.cs` | Theme colors, icons, Ask Claude launcher |
-| `src/SyncService.cs` | Manual Push/Pull of pinned text, tags and folders through the ocikv key-value server (address built in, API key entered in Settings and kept with DPAPI). Optional end-to-end encryption (passphrase -> PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256). Newer change wins; tombstones for deletes/unpins. Network calls run off the UI thread. |
+| `src/SyncService.cs` | Automatic sync of pinned text, tags and folders: finds what changed in the store and hands it to the SDK, and applies what other devices changed. Newer change wins. |
+| `src/MyAppsCloud.cs` | The My Apps SDK, copied from github.com/arafeh94/myapps-sdk (`windows/MyAppsCloud.cs`, commit 29916a5). **Don't edit it here**: change it there and copy it again. |
 | `src/Emoji.cs`, `src/Emojis.txt` | Color emoji rendering and the emoji list |
 
 Command-line switches: `--startup` (quiet start, used by autostart), `--settings` (opens Settings, also in a running copy),
 `--portable` (run without installing). Run from anywhere else, `ClipVault.exe` installs itself to
 `%LOCALAPPDATA%\Programs\ClipVault` (this is how the GitHub release installs).
 
-## Sync server (ocikv)
+## Sync
 
-Everything is one JSON value, `sync` in the namespace `clipvault`, read with GET and replaced whole with PUT (16 MB limit), so a
-Push or a passphrase change can't end up half done:
+Signing in, the key, the queue of unsent changes and the connection are all the SDK's work. ClipVault only knows `Save`, `Delete` and `Changed`.
 
-`{ version, id, meta: { mode, salt, iter, check }, docs: { "items|tags|folders/{id}": { data, state, updated } } }`
-
-- `data` = base64 of 1 flag byte + gzip JSON (plain = 1 / encrypted = 2). `id` is random per cloud copy: when it changes, a PC
-  forgets what it had marked as synced and compares everything again.
-- Push reads the value again right before writing and stops if another PC changed it since the preview.
-- **Never put an API key in the code, docs or commits**: this repo is public.
-- To test, use `new SyncService(store, url)` with stores in temporary folders and a throwaway key, never the real namespace.
+- One thing is one item: `i:{id}`, `t:{id}` or `f:{id}` with JSON `{ kind: "item" | "tag" | "folder" | "unpinned", ... }`; deleted things have none. The ids are
+  readable on the server, so they stay random.
+- `Index.Synced` = fingerprint of what was last sent or received, `Index.Tombstones` = removals not handed to the SDK yet.
+- An item can arrive before its tag or folder: `Index.Unresolved` keeps what it points to. Doubles made on two devices become one, the smaller id stays.
+- The code is public: **never put a key or an address with personal data in the code, docs or commits**.
+- Test: `python test/sync/run.py [--shots folder]` after `build.ps1`. It never touches the installed ClipVault or its data.
+- My Apps only gives a key to the installed copy (`%LOCALAPPDATA%\Programs\ClipVault\ClipVault.exe`), so a copy started from `bin` can't sign in.

@@ -64,6 +64,8 @@ namespace ClipVault
             // Text on an accent fill: black on light accents, white on dark ones (the multi-select Paste button and badges).
             double lum = (0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B) / 255;
             Set(r, "OnAccentBrush", lum > 0.6 ? Colors.Black : Colors.White);
+            Set(r, "OkBrush", IsDark ? C(0xFF6CCB8F) : C(0xFF1C7A43));   // the dot beside the sync state
+            Set(r, "WarnBrush", IsDark ? C(0xFFE0B15A) : C(0xFF8A5A00));
             if (IsDark)
             {
                 Set(r, "TintBrush", C(0xE0181818)); // a deep tint over the acrylic backdrop (panel shows about #1F1F1F)

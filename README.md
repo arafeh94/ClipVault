@@ -17,8 +17,8 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Opens at your text cursor**, found the way Windows does it (UI Automation), in Chrome, VS Code, Terminal, Office and classic apps.
 - **Size** setting (100-150%) to make text and the popup bigger.
 - Follows Windows **light/dark mode** and **accent color**, with the Windows 11 acrylic backdrop.
-- **Sync between PCs** (optional): pinned text (with its notes), tags and folders with an API key, optionally end-to-end encrypted. Manual **Push** / **Pull** with a preview; the newer change wins.
-- **Private.** No telemetry, and no network access unless you set up Sync and press Push or Pull. Everything else stays in `%LOCALAPPDATA%\ClipVault`.
+- **Sync** (optional): pinned text (with its notes), tags and folders, the same on all your devices. Changes arrive by themselves; the newer change wins.
+- **Private.** No telemetry, and no network access unless you sign in to Sync. Everything else stays in `%LOCALAPPDATA%\ClipVault`.
 
 ## Screenshots
 
@@ -53,22 +53,22 @@ The only registry entry ClipVault writes is the optional *Start with Windows* en
 ClipVault skips clipboard content that apps mark as private (password managers use
 `ExcludeClipboardContentFromMonitorProcessing` / `CanIncludeInClipboardHistory = 0`), just like Windows does.
 
-## Sync between PCs (optional)
+## Sync (optional)
 
-Sync copies your **pinned text items, tags (with built-in icons) and folders** between your PCs.
-Images, files, unpinned history and settings stay on each PC. It's **off by default**, and nothing is sent until you press **Push** or **Pull**.
+Sync keeps your **pinned text, tags (with built-in icons) and folders** the same on all your devices. Images, files, unpinned history and
+settings stay on each PC. It's **off until you sign in**.
 
-1. **Win+V → ⚙ → Sync between PCs** (switch it on).
-2. Enter your **API key** and press **Connect**. Each PC asks once and keeps it encrypted for your Windows user. ClipVault doesn't give out keys: they come from the owner of the sync server.
-3. On the first PC, choose an **encryption passphrase**, or leave it empty:
-   - **With a passphrase**, everything is encrypted on your PC before upload (AES-256, key derived from the passphrase with PBKDF2-SHA256). Nobody else can read it, including the server's owner. Other PCs ask for the passphrase once. It can't be recovered if you forget it.
-   - **Without one**, data is stored compressed but readable on the server.
-   - You can turn encryption on or change the passphrase later; what's in the cloud is re-uploaded in the new mode.
-4. **⬆ Push** sends this PC's changes; **⬇ Pull** brings in the cloud's. Both show what will change first.
+1. Install [My Apps](https://is.gd/appstor), and ClipVault from it.
+2. **Win+V → ⚙ → Sync → Sign in with My Apps**, then **Allow**.
 
-When the same item changed on two PCs, **the newer change wins**. Unpinning an item unpins it on the other PCs (it stays in their history); deleting deletes.
-**Unlink this PC** stops syncing this PC and forgets the API key (your items stay; the cloud and other PCs are untouched).
-**Delete cloud data** (in the same card) removes everything sync stored on the server.
+After that a change is sent right away and arrives on your other devices by itself. Offline changes are sent later. When the same item changed in
+two places, **the newer change wins**. Unpinning an item unpins it on the other devices (it stays in their history); deleting deletes.
+**Sign out** stops syncing on this PC: everything you pinned stays, here and in your account.
+
+Your data is encrypted in the database with a key for your account. The server holds that key, so whoever runs the server could read it.
+
+**Coming from version 1.7 or older?** Push and Pull with an API key are gone. Press **Pull** once before you update, so that everything you want to
+keep is on this PC.
 
 ## Install
 

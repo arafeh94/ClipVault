@@ -55,7 +55,8 @@ $csc = @(
     "-resource:$src\Popup.xaml,Popup.xaml",
     "-resource:$src\Settings.xaml,Settings.xaml",
     "-resource:$src\Styles.xaml,Styles.xaml",
-    "-resource:$src\Emojis.txt,Emojis.txt"
+    "-resource:$src\Emojis.txt,Emojis.txt",
+    "-resource:$src\MyApps.png,MyApps.png"
 ) + (Get-ChildItem "$src\*.cs" | ForEach-Object FullName)
 
 & "$fw\csc.exe" @csc

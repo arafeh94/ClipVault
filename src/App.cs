@@ -19,8 +19,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("ClipVault")]
 [assembly: AssemblyProduct("ClipVault")]
 [assembly: AssemblyDescription("Clipboard history for Windows")]
-[assembly: AssemblyVersion("1.7.0.0")]
-[assembly: AssemblyFileVersion("1.7.0.0")]
+[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyFileVersion("1.8.0.0")]
 
 namespace ClipVault
 {
@@ -32,6 +32,7 @@ namespace ClipVault
         static ClipboardService clipboard;
         static HotkeyHook hook;
         static PopupWindow popup;
+        static SyncService sync;
         static Forms.NotifyIcon tray;
         static bool trayLight = Theme.TaskbarIsLight;
 
@@ -71,7 +72,8 @@ namespace ClipVault
             ApplyStartup(store.Settings.StartWithWindows);
 
             clipboard = new ClipboardService(store);
-            popup = new PopupWindow(store, clipboard);
+            sync = new SyncService(store);
+            popup = new PopupWindow(store, clipboard, sync);
             new WindowInteropHelper(popup).EnsureHandle();
             clipboard.Start();
 
@@ -79,6 +81,7 @@ namespace ClipVault
             hook.Pressed += fg => popup.ShowAt(fg);
 
             SetupTray(fromStartup);
+            sync.Start();
             // Render emoji right after startup so the Emoji tab opens instantly.
             var preload = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
             preload.Tick += delegate { preload.Stop(); popup.PreloadEmoji(); };
@@ -130,6 +133,7 @@ namespace ClipVault
 
             hook.Dispose();
             clipboard.Stop();
+            sync.Dispose();
             tray.Visible = false;
             tray.Dispose();
         }
@@ -202,9 +206,10 @@ namespace ClipVault
             status.ToolTip = exe;
         }
 
-        public SettingsPage(Store store)
+        public SettingsPage(Store store, SyncService sync)
         {
             this.store = store;
+            this.sync = sync;
             using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Settings.xaml"))
                 Root = (FrameworkElement)XamlReader.Load(s);
 
@@ -322,204 +327,74 @@ namespace ClipVault
 
         // ---------------- sync ----------------
 
-        SyncService sync;
-        SyncPlan pendingPlan;
-        bool syncBusy, changingEncryption, confirmingDelete, confirmingUnlink;
+        readonly SyncService sync;
+        readonly DispatcherTimer lookForMyApps = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        bool waiting;
 
         T F<T>(string name) where T : class { return Root.FindName(name) as T; }
+        void Show(string name, bool on) { F<FrameworkElement>(name).Visibility = on ? Visibility.Visible : Visibility.Collapsed; }
 
         void SetupSync()
         {
-            sync = new SyncService(store);
-            var enabled = F<CheckBox>("SyncEnabledBox");
-            enabled.IsChecked = store.Settings.SyncEnabled;
-            enabled.Click += delegate { store.Settings.SyncEnabled = enabled.IsChecked == true; store.SaveSettings(); RefreshSync(); };
-            F<Button>("SyncConnect").Click += delegate { Connect(); };
-            F<PasswordBox>("SyncApiKey").KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { Connect(); e.Handled = true; } };
-            F<Button>("SyncChooseOk").Click += delegate { ChooseEncryption(); };
-            F<Button>("SyncChooseCancel").Click += delegate { changingEncryption = false; ClearPasswords(); RefreshSync(); };
-            F<Button>("SyncUnlock").Click += delegate { Unlock(); };
-            F<PasswordBox>("SyncUnlockPass").KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { Unlock(); e.Handled = true; } };
-            // Unlink: this PC stops syncing and forgets the API key and passphrase. Items stay; the cloud and other PCs are untouched.
-            F<Button>("SyncUnlockUnlink").Click += delegate { Unlink(); }; // nothing was synced yet on this PC: no need to confirm
-            F<Button>("SyncUnlink").Click += delegate
-            {
-                pendingPlan = null;
-                confirmingDelete = false;
-                confirmingUnlink = true;
-                F<TextBlock>("SyncPreview").Text = "Unlink this PC? It stops syncing and forgets the API key. "
-                    + "All items stay on this PC, and your cloud data and other PCs aren't affected. You can link it again any time.";
-                F<Border>("SyncConfirm").Visibility = Visibility.Visible;
-            };
-            F<Button>("SyncPush").Click += delegate { Prepare(true); };
-            F<Button>("SyncPull").Click += delegate { Prepare(false); };
-            F<Button>("SyncCancel").Click += delegate { pendingPlan = null; confirmingDelete = confirmingUnlink = false; F<Border>("SyncConfirm").Visibility = Visibility.Collapsed; SyncStatus(""); };
-            F<Button>("SyncConfirmButton").Click += delegate { Confirm(); };
-            F<Button>("SyncChangeEnc").Click += delegate { changingEncryption = true; SyncStatus(""); RefreshSync(); };
-            F<Button>("SyncDeleteCloud").Click += delegate
-            {
-                pendingPlan = null;
-                confirmingUnlink = false;
-                confirmingDelete = true;
-                F<TextBlock>("SyncPreview").Text = "Delete everything sync stored in the cloud, for all your PCs? Items on this PC stay, and it's unlinked.";
-                F<Border>("SyncConfirm").Visibility = Visibility.Visible;
-            };
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("MyApps.png"))
+                F<Image>("SyncIcon").Source = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            F<Button>("SyncSignIn").Click += async delegate { if (sync.State == SyncState.NoMyApps) await sync.OpenMyApps(); else await sync.SignIn(); };
+            F<Button>("SyncCancel").Click += delegate { sync.CancelSignIn(); };
+            F<Button>("SyncSignOut").Click += async delegate { await sync.SignOut(); };
+            F<Button>("SyncOpen").Click += async delegate { await sync.OpenMyApps(); };
+            sync.Changed += RefreshSync;
+            lookForMyApps.Tick += delegate { if (!Root.IsVisible) lookForMyApps.Stop(); else if (sync.State != SyncState.NoMyApps) RefreshSync(); };
             RefreshSync();
         }
 
         void RefreshSync()
         {
-            if (sync == null) return;
-            var s = store.Settings;
-            bool on = s.SyncEnabled;
-            var stage = sync.Stage;
-            F<FrameworkElement>("SyncBody").Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            F<FrameworkElement>("SyncKeyPanel").Visibility = stage == SyncStage.NoKey ? Visibility.Visible : Visibility.Collapsed;
-            bool choosing = stage == SyncStage.ChooseEncryption || (changingEncryption && stage == SyncStage.Ready);
-            F<FrameworkElement>("SyncChoosePanel").Visibility = choosing ? Visibility.Visible : Visibility.Collapsed;
-            F<FrameworkElement>("SyncChooseCancel").Visibility = changingEncryption ? Visibility.Visible : Visibility.Collapsed;
-            F<TextBlock>("SyncChooseTitle").Text = changingEncryption ? "New encryption passphrase" : "Encrypt your synced data? (optional)";
-            F<FrameworkElement>("SyncUnlockPanel").Visibility = stage == SyncStage.Unlock ? Visibility.Visible : Visibility.Collapsed;
-            F<FrameworkElement>("SyncReadyPanel").Visibility = stage == SyncStage.Ready && !choosing ? Visibility.Visible : Visibility.Collapsed;
-            if (stage == SyncStage.Ready)
-            {
-                F<TextBlock>("SyncWho").Text = (sync.Encrypted ? "Connected  \u00B7  encrypted" : "Connected  \u00B7  not encrypted")
-                    + "\nLast push: " + When(s.LastPush) + "  \u00B7  Last pull: " + When(s.LastPull);
-                F<Button>("SyncChangeEnc").Content = sync.Encrypted ? "Change passphrase" : "Turn on encryption";
-            }
-            foreach (var b in new[] { "SyncConnect", "SyncChooseOk", "SyncUnlock", "SyncPush", "SyncPull", "SyncUnlink", "SyncUnlockUnlink", "SyncConfirmButton", "SyncChangeEnc", "SyncDeleteCloud" })
-                F<Button>(b).IsEnabled = !syncBusy;
+            var state = sync.State;
+            F<TextBlock>("SyncAbout").Text = state == SyncState.NoMyApps ? "Syncing needs My Apps on this PC. Install it, then come back here."
+                : state == SyncState.SignedOutElsewhere ? "This PC was signed out. Everything you pinned is still here."
+                : "Your pinned text, tags and folders, the same on all your devices.";
+            Show("SyncAbout", state != SyncState.SignedIn);
+            Show("SyncSignIn", state != SyncState.SignedIn && state != SyncState.SigningIn);
+            F<TextBlock>("SyncSignInText").Text = state == SyncState.NoMyApps ? "Get My Apps" : "Sign in with My Apps";
+            Show("SyncAccount", state == SyncState.SignedIn);
+            Show("SyncWaiting", state == SyncState.SigningIn);
+            Wait(state == SyncState.SigningIn);
+            F<TextBlock>("SyncProblem").Text = sync.Problem ?? "";
+            Show("SyncProblem", sync.Problem != null);
+            lookForMyApps.IsEnabled = state == SyncState.NoMyApps; // it may get installed while this page is open
+            if (state != SyncState.SignedIn) return;
+
+            F<TextBlock>("SyncInitial").Text = new System.Globalization.StringInfo(sync.Name).SubstringByTextElements(0, 1).ToUpperInvariant();
+            F<TextBlock>("SyncName").Text = sync.Name;
+            F<TextBlock>("SyncEmail").Text = sync.Email;
+            Show("SyncEmail", sync.Name != sync.Email);
+            int n = sync.NotSent, big = sync.TooBig;
+            var status = sync.Status;
+            bool full = status == MyAppsSdk.CloudStatus.Full, offline = status == MyAppsSdk.CloudStatus.Offline, good = status == MyAppsSdk.CloudStatus.UpToDate;
+            F<TextBlock>("SyncStatus").Text = full ? "Your account is full. New pins stay here."
+                : offline ? (n == 0 ? "Offline" : "Offline. " + n + (n == 1 ? " change" : " changes") + " will be sent later.")
+                : !good || n > 0 ? "Syncing"
+                : big == 0 ? "Up to date" : "Up to date. " + big + (big == 1 ? " pin is" : " pins are") + " too big to sync.";
+            F<System.Windows.Shapes.Ellipse>("SyncDot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, full || offline ? "WarnBrush" : good ? "OkBrush" : "Fg3Brush");
+
+            // A full account: freeing space in My Apps is the thing to do, so that button comes first.
+            var open = F<Button>("SyncOpen");
+            var buttons = F<Panel>("SyncButtons");
+            if ((buttons.Children[0] == open) != full) { var first = buttons.Children[0]; buttons.Children.RemoveAt(0); buttons.Children.Add(first); }
+            open.SetResourceReference(Control.BackgroundProperty, full ? "AccentFillBrush" : "InputBrush");
+            open.SetResourceReference(Control.ForegroundProperty, full ? "OnAccentBrush" : "FgBrush");
         }
 
-        static string When(long ticks)
+        /// <summary>The moving line. It only runs while it is needed.</summary>
+        void Wait(bool on)
         {
-            if (ticks == 0) return "never";
-            var t = new DateTime(ticks, DateTimeKind.Utc).ToLocalTime();
-            return t.Date == DateTime.Today ? "today " + t.ToString("HH:mm") : t.ToString("d MMM HH:mm");
+            if (on == waiting) return;
+            waiting = on;
+            var move = F<System.Windows.Media.TranslateTransform>("SyncMoving");
+            move.BeginAnimation(System.Windows.Media.TranslateTransform.XProperty, !on || !SystemParameters.ClientAreaAnimation ? null
+                : new System.Windows.Media.Animation.DoubleAnimation(-90, 320, TimeSpan.FromSeconds(1.6)) { RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever });
         }
 
-        void SyncStatus(string text) { F<TextBlock>("SyncStatus").Text = text; }
-
-        void ClearPasswords()
-        {
-            foreach (var n in new[] { "SyncApiKey", "SyncPass1", "SyncPass2", "SyncUnlockPass" }) F<PasswordBox>(n).Password = "";
-        }
-
-        async void Connect()
-        {
-            string key = F<PasswordBox>("SyncApiKey").Password;
-            if (key.Trim().Length == 0) { SyncStatus("Enter your API key."); return; }
-            if (!await RunSync("Checking the key\u2026", () => sync.Connect(key))) return;
-            ClearPasswords();
-            var stage = sync.Stage;
-            SyncStatus(stage == SyncStage.ChooseEncryption ? "Connected. Choose whether to encrypt, then Push."
-                : stage == SyncStage.Unlock ? "Connected." : "Connected. Pull to get your synced items.");
-        }
-
-        async void ChooseEncryption()
-        {
-            string p1 = F<PasswordBox>("SyncPass1").Password, p2 = F<PasswordBox>("SyncPass2").Password;
-            if (p1 != p2) { SyncStatus("The two passphrases don't match."); return; }
-            if (p1.Length > 0 && p1.Length < 8) { SyncStatus("Use at least 8 characters, or leave it empty for no encryption."); return; }
-            bool changing = changingEncryption;
-            if (!await RunSync(p1.Length > 0 ? "Setting up encryption\u2026" : "Saving\u2026", () => sync.ChooseEncryption(p1))) return;
-            changingEncryption = false;
-            ClearPasswords();
-            SyncStatus((p1.Length > 0 ? "Encryption is on." : "Syncing without encryption.")
-                + (changing ? " Your other PCs will ask for the new passphrase." : " Push to upload this PC's pinned text."));
-            RefreshSync();
-        }
-
-        async void Unlock()
-        {
-            string pass = F<PasswordBox>("SyncUnlockPass").Password;
-            if (pass.Length == 0) { SyncStatus("Enter your sync passphrase."); return; }
-            if (!await RunSync("Checking\u2026", () => sync.Unlock(pass))) return;
-            ClearPasswords();
-            SyncStatus(sync.Stage == SyncStage.Ready ? "Unlocked. Pull to get your synced items." : "The cloud data was deleted. Choose whether to encrypt, then Push.");
-        }
-
-        void Unlink()
-        {
-            sync.Unlink();
-            pendingPlan = null;
-            changingEncryption = confirmingDelete = confirmingUnlink = false;
-            F<Border>("SyncConfirm").Visibility = Visibility.Collapsed;
-            SyncStatus("");
-            RefreshSync();
-        }
-
-        /// <summary>Reads the cloud and shows what Push/Pull would do, waiting for Confirm.</summary>
-        async void Prepare(bool push)
-        {
-            confirmingDelete = confirmingUnlink = false;
-            F<Border>("SyncConfirm").Visibility = Visibility.Collapsed;
-            Dictionary<string, RemoteDoc> remote = null;
-            if (!await RunSync("Checking the cloud\u2026", () => { remote = sync.FetchRemote(); })) return;
-            var plan = push ? sync.PlanPush(remote) : sync.PlanPull(remote);
-            if (!plan.HasChanges)
-            {
-                if (push) sync.FinishPush(plan); else sync.ApplyPull(plan); // records what's already identical
-                SyncStatus(plan.Summary + ". Everything is up to date.");
-                RefreshSync();
-                return;
-            }
-            pendingPlan = plan;
-            F<TextBlock>("SyncPreview").Text = (push ? "Push to the cloud: " : "Pull to this PC: ") + plan.Summary + ".";
-            F<Border>("SyncConfirm").Visibility = Visibility.Visible;
-            SyncStatus("");
-        }
-
-        async void Confirm()
-        {
-            F<Border>("SyncConfirm").Visibility = Visibility.Collapsed;
-            if (confirmingUnlink)
-            {
-                confirmingUnlink = false;
-                Unlink();
-                SyncStatus("This PC is unlinked. Your items are still here.");
-                return;
-            }
-            if (confirmingDelete)
-            {
-                confirmingDelete = false;
-                if (!await RunSync("Deleting the cloud data\u2026", () => sync.DeleteCloudData())) return;
-                Unlink();
-                SyncStatus("The cloud data was deleted and this PC is unlinked.");
-                return;
-            }
-            var plan = pendingPlan;
-            if (plan == null) return;
-            pendingPlan = null;
-            if (plan.IsPush)
-            {
-                if (!await RunSync("Pushing\u2026", () => sync.ExecutePush(plan))) return;
-                sync.FinishPush(plan);
-                SyncStatus("Pushed: " + plan.Summary + ".");
-            }
-            else
-            {
-                sync.ApplyPull(plan);
-                SyncStatus("Pulled: " + plan.Summary + ".");
-            }
-            RefreshSync();
-        }
-
-        /// <summary>Runs network work off the UI thread, showing progress and a readable error.</summary>
-        async System.Threading.Tasks.Task<bool> RunSync(string progress, Action work)
-        {
-            syncBusy = true;
-            RefreshSync();
-            SyncStatus(progress);
-            try
-            {
-                await System.Threading.Tasks.Task.Run(work);
-                return true;
-            }
-            catch (SyncException ex) { SyncStatus(ex.Message); return false; }
-            catch (Exception ex) { Log.Write(ex); SyncStatus("Sync failed: " + ex.Message); return false; }
-            finally { syncBusy = false; RefreshSync(); }
-        }
         void SaveMax()
         {
             int n;

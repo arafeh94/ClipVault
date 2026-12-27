@@ -305,7 +305,7 @@ namespace ClipVault
         readonly System.Windows.Threading.DispatcherTimer focusWatch;
         bool hadFocus; // only auto-close after the popup actually received focus
 
-        public PopupWindow(Store store, ClipboardService clipboard)
+        public PopupWindow(Store store, ClipboardService clipboard, SyncService sync)
         {
             this.store = store;
             this.clipboard = clipboard;
@@ -345,7 +345,7 @@ namespace ClipVault
             SetupFolders();
 
             Find<Button>("ClearAll").Click += delegate { store.ClearUnpinned(); };
-            settingsPage = new SettingsPage(store);
+            settingsPage = new SettingsPage(store, sync);
             settingsHost = Find<ContentControl>("SettingsHost");
             settingsHost.Content = settingsPage.Root;
             settingsPage.BackRequested += delegate { ShowSettings(false); };

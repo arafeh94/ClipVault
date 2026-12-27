@@ -44,7 +44,7 @@ namespace ClipVault
         [DataMember] public long Updated;          // UTC ticks of the last rename/move
     }
 
-    /// <summary>Something that was synced and then deleted/unpinned here; the next Push tells the cloud.</summary>
+    /// <summary>Something that was synced and then deleted/unpinned here; sync tells the other devices.</summary>
     [DataContract]
     public class Tombstone
     {
@@ -62,9 +62,11 @@ namespace ClipVault
         [DataMember] public Dictionary<string, string> TagIcons = new Dictionary<string, string>(); // tag -> "glyph:E756" or "file:<path>"
         [DataMember] public Dictionary<string, long> TagUpdated = new Dictionary<string, long>();   // tag -> UTC ticks of last change
         [DataMember] public Dictionary<string, string> TagIds = new Dictionary<string, string>();   // tag -> random sync id (hides the name in the cloud)
-        // Sync bookkeeping: fingerprint of what was last pushed/pulled per cloud path, and local removals to send.
+        // Sync bookkeeping: fingerprint of what was last sent or received per path, and local removals to send.
         [DataMember] public Dictionary<string, string> Synced = new Dictionary<string, string>();
         [DataMember] public List<Tombstone> Tombstones = new List<Tombstone>();
+        [DataMember] public Dictionary<string, string> Unresolved = new Dictionary<string, string>(); // "items/{id}|folder" -> a folder or tag that didn't arrive yet
+        [DataMember] public Dictionary<string, string> TagAliases = new Dictionary<string, string>(); // id of a double tag -> id of the one that was kept
     }
 
     [DataContract]
@@ -76,14 +78,7 @@ namespace ClipVault
         [DataMember] public string TranslateTo;     // target language of the card's "Translate" rewrite
         [DataMember] public double UiScale = 1.0;   // 1.0 = same size as the Windows clipboard panel
         [DataMember] public List<string> RecentEmoji = new List<string>();
-        // Sync through the ocikv server. Both keys are encrypted for this Windows user (DPAPI).
-        [DataMember] public bool SyncEnabled;
-        [DataMember] public string SyncServerKey;  // the API key
-        [DataMember] public string SyncCloudId;    // the cloud copy that Index.Synced belongs to
-        [DataMember] public string SyncMode;       // how the cloud data is stored: "plain", "aes", or null = not chosen yet
-        [DataMember] public string SyncKey;        // derived encryption key ("aes")
-        [DataMember] public long LastPush;
-        [DataMember] public long LastPull;
+        [DataMember] public bool SyncEnded;         // this PC was signed out from another device
 
         [OnDeserializing]
         void Defaults(StreamingContext c) { MaxItems = 500; StartWithWindows = true; UiScale = 1.0; RecentEmoji = new List<string>(); }
@@ -160,6 +155,8 @@ namespace ClipVault
             if (Index.TagIds == null) Index.TagIds = new Dictionary<string, string>();
             if (Index.Synced == null) Index.Synced = new Dictionary<string, string>();
             if (Index.Tombstones == null) Index.Tombstones = new List<Tombstone>();
+            if (Index.Unresolved == null) Index.Unresolved = new Dictionary<string, string>();
+            if (Index.TagAliases == null) Index.TagAliases = new Dictionary<string, string>();
             // Items or folders pointing at a folder that no longer exists go back to the top level.
             var folderIds = new HashSet<string>(Index.Folders.Select(f => f.Id));
             foreach (var i in Index.Items) if (i.FolderId != null && !folderIds.Contains(i.FolderId)) i.FolderId = null;
@@ -442,7 +439,7 @@ namespace ClipVault
             if (Changed != null) Changed();
         }
 
-        /// <summary>Runs many changes with a single save (used when applying a Pull).</summary>
+        /// <summary>Runs many changes with a single save (used when changes arrive from other devices).</summary>
         public void Batch(Action changes)
         {
             batch++;
@@ -461,7 +458,7 @@ namespace ClipVault
             return id;
         }
 
-        /// <summary>If this was synced, remember to remove (or unpin) it in the cloud on the next Push.</summary>
+        /// <summary>If this was synced, remember to remove (or unpin) it on the other devices too.</summary>
         void MarkGone(string path, string state)
         {
             if (!Index.Synced.Remove(path)) return;
@@ -484,7 +481,7 @@ namespace ClipVault
             return item;
         }
 
-        /// <summary>Gives a local item the id the cloud already uses for the same text (no duplicate after a Pull).</summary>
+        /// <summary>Gives a local item the id the cloud already uses for the same text (no duplicate).</summary>
         public void ChangeId(ClipItem item, string newId)
         {
             foreach (var ext in new[] { ".png", ".txt", ".html", ".rtf" })
@@ -510,6 +507,9 @@ namespace ClipVault
         }
 
         // ---------- helpers ----------
+
+        /// <summary>The Hash of a text item with this text.</summary>
+        public static string TextHash(string text) { return "T:" + Sha1(Encoding.Unicode.GetBytes(text)); }
 
         static string Sha1(byte[] data)
         {
@@ -546,14 +546,16 @@ namespace ClipVault
 
     public static class Log
     {
+        /// <summary>Tests write somewhere else.</summary>
+        public static string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipVault");
+
         public static void Write(Exception ex) { Write(ex.ToString()); }
 
         public static void Write(string msg)
         {
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClipVault");
-                string path = Path.Combine(dir, "log.txt");
+                string path = Path.Combine(Folder, "log.txt");
                 if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Delete(path);
                 File.AppendAllText(path, DateTime.Now.ToString("s") + "  " + msg + Environment.NewLine);
             }
