@@ -19,8 +19,8 @@ using Forms = System.Windows.Forms;
 [assembly: AssemblyTitle("ClipVault")]
 [assembly: AssemblyProduct("ClipVault")]
 [assembly: AssemblyDescription("Clipboard history for Windows")]
-[assembly: AssemblyVersion("1.6.1.0")]
-[assembly: AssemblyFileVersion("1.6.1.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
+[assembly: AssemblyFileVersion("1.7.0.0")]
 
 namespace ClipVault
 {
@@ -334,21 +334,20 @@ namespace ClipVault
             var enabled = F<CheckBox>("SyncEnabledBox");
             enabled.IsChecked = store.Settings.SyncEnabled;
             enabled.Click += delegate { store.Settings.SyncEnabled = enabled.IsChecked == true; store.SaveSettings(); RefreshSync(); };
-            F<Button>("SyncSignIn").Click += delegate { SignIn(false); };
-            F<Button>("SyncCreate").Click += delegate { SignIn(true); };
-            F<PasswordBox>("SyncPassword").KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { SignIn(false); e.Handled = true; } };
+            F<Button>("SyncConnect").Click += delegate { Connect(); };
+            F<PasswordBox>("SyncApiKey").KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { Connect(); e.Handled = true; } };
             F<Button>("SyncChooseOk").Click += delegate { ChooseEncryption(); };
             F<Button>("SyncChooseCancel").Click += delegate { changingEncryption = false; ClearPasswords(); RefreshSync(); };
             F<Button>("SyncUnlock").Click += delegate { Unlock(); };
             F<PasswordBox>("SyncUnlockPass").KeyDown += (s, e) => { if (e.Key == System.Windows.Input.Key.Enter) { Unlock(); e.Handled = true; } };
-            // Unlink: this PC stops syncing and forgets the account and key. Items stay; the cloud and other PCs are untouched.
-            F<Button>("SyncUnlockSignOut").Click += delegate { Unlink(); }; // nothing was synced yet on this PC: no need to confirm
-            F<Button>("SyncSignOut").Click += delegate
+            // Unlink: this PC stops syncing and forgets the API key and passphrase. Items stay; the cloud and other PCs are untouched.
+            F<Button>("SyncUnlockUnlink").Click += delegate { Unlink(); }; // nothing was synced yet on this PC: no need to confirm
+            F<Button>("SyncUnlink").Click += delegate
             {
                 pendingPlan = null;
                 confirmingDelete = false;
                 confirmingUnlink = true;
-                F<TextBlock>("SyncPreview").Text = "Unlink this PC from " + sync.Email + "? It stops syncing and forgets the account. "
+                F<TextBlock>("SyncPreview").Text = "Unlink this PC? It stops syncing and forgets the API key. "
                     + "All items stay on this PC, and your cloud data and other PCs aren't affected. You can link it again any time.";
                 F<Border>("SyncConfirm").Visibility = Visibility.Visible;
             };
@@ -357,12 +356,12 @@ namespace ClipVault
             F<Button>("SyncCancel").Click += delegate { pendingPlan = null; confirmingDelete = confirmingUnlink = false; F<Border>("SyncConfirm").Visibility = Visibility.Collapsed; SyncStatus(""); };
             F<Button>("SyncConfirmButton").Click += delegate { Confirm(); };
             F<Button>("SyncChangeEnc").Click += delegate { changingEncryption = true; SyncStatus(""); RefreshSync(); };
-            F<Button>("SyncDeleteAccount").Click += delegate
+            F<Button>("SyncDeleteCloud").Click += delegate
             {
                 pendingPlan = null;
                 confirmingUnlink = false;
                 confirmingDelete = true;
-                F<TextBlock>("SyncPreview").Text = "Delete your sync account and everything it stored in the cloud? Items on this PC stay.";
+                F<TextBlock>("SyncPreview").Text = "Delete everything sync stored in the cloud, for all your PCs? Items on this PC stay, and it's unlinked.";
                 F<Border>("SyncConfirm").Visibility = Visibility.Visible;
             };
             RefreshSync();
@@ -375,7 +374,7 @@ namespace ClipVault
             bool on = s.SyncEnabled;
             var stage = sync.Stage;
             F<FrameworkElement>("SyncBody").Visibility = on ? Visibility.Visible : Visibility.Collapsed;
-            F<FrameworkElement>("SyncAccountPanel").Visibility = stage == SyncStage.SignedOut ? Visibility.Visible : Visibility.Collapsed;
+            F<FrameworkElement>("SyncKeyPanel").Visibility = stage == SyncStage.NoKey ? Visibility.Visible : Visibility.Collapsed;
             bool choosing = stage == SyncStage.ChooseEncryption || (changingEncryption && stage == SyncStage.Ready);
             F<FrameworkElement>("SyncChoosePanel").Visibility = choosing ? Visibility.Visible : Visibility.Collapsed;
             F<FrameworkElement>("SyncChooseCancel").Visibility = changingEncryption ? Visibility.Visible : Visibility.Collapsed;
@@ -384,12 +383,11 @@ namespace ClipVault
             F<FrameworkElement>("SyncReadyPanel").Visibility = stage == SyncStage.Ready && !choosing ? Visibility.Visible : Visibility.Collapsed;
             if (stage == SyncStage.Ready)
             {
-                F<TextBlock>("SyncWho").Text = sync.Email + "  \u00B7  " + (sync.Encrypted ? "encrypted" : "not encrypted")
+                F<TextBlock>("SyncWho").Text = (sync.Encrypted ? "Connected  \u00B7  encrypted" : "Connected  \u00B7  not encrypted")
                     + "\nLast push: " + When(s.LastPush) + "  \u00B7  Last pull: " + When(s.LastPull);
                 F<Button>("SyncChangeEnc").Content = sync.Encrypted ? "Change passphrase" : "Turn on encryption";
             }
-            if (!string.IsNullOrEmpty(s.SyncEmail) && F<TextBox>("SyncEmailBox").Text.Length == 0) F<TextBox>("SyncEmailBox").Text = s.SyncEmail;
-            foreach (var b in new[] { "SyncSignIn", "SyncCreate", "SyncChooseOk", "SyncUnlock", "SyncPush", "SyncPull", "SyncSignOut", "SyncConfirmButton", "SyncChangeEnc", "SyncDeleteAccount" })
+            foreach (var b in new[] { "SyncConnect", "SyncChooseOk", "SyncUnlock", "SyncPush", "SyncPull", "SyncUnlink", "SyncUnlockUnlink", "SyncConfirmButton", "SyncChangeEnc", "SyncDeleteCloud" })
                 F<Button>(b).IsEnabled = !syncBusy;
         }
 
@@ -404,18 +402,18 @@ namespace ClipVault
 
         void ClearPasswords()
         {
-            foreach (var n in new[] { "SyncPassword", "SyncPass1", "SyncPass2", "SyncUnlockPass" }) F<PasswordBox>(n).Password = "";
+            foreach (var n in new[] { "SyncApiKey", "SyncPass1", "SyncPass2", "SyncUnlockPass" }) F<PasswordBox>(n).Password = "";
         }
 
-        async void SignIn(bool create)
+        async void Connect()
         {
-            string email = F<TextBox>("SyncEmailBox").Text.Trim(), password = F<PasswordBox>("SyncPassword").Password;
-            if (email.Length == 0 || password.Length == 0) { SyncStatus("Enter your email and password."); return; }
-            if (!await RunSync(create ? "Creating your account\u2026" : "Signing in\u2026", () => sync.SignIn(email, password, create))) return;
+            string key = F<PasswordBox>("SyncApiKey").Password;
+            if (key.Trim().Length == 0) { SyncStatus("Enter your API key."); return; }
+            if (!await RunSync("Checking the key\u2026", () => sync.Connect(key))) return;
             ClearPasswords();
             var stage = sync.Stage;
-            SyncStatus(stage == SyncStage.ChooseEncryption ? "Signed in. Choose whether to encrypt, then Push."
-                : stage == SyncStage.Unlock ? "Signed in." : "Signed in. Pull to get your synced items.");
+            SyncStatus(stage == SyncStage.ChooseEncryption ? "Connected. Choose whether to encrypt, then Push."
+                : stage == SyncStage.Unlock ? "Connected." : "Connected. Pull to get your synced items.");
         }
 
         async void ChooseEncryption()
@@ -438,12 +436,12 @@ namespace ClipVault
             if (pass.Length == 0) { SyncStatus("Enter your sync passphrase."); return; }
             if (!await RunSync("Checking\u2026", () => sync.Unlock(pass))) return;
             ClearPasswords();
-            SyncStatus("Unlocked. Pull to get your synced items.");
+            SyncStatus(sync.Stage == SyncStage.Ready ? "Unlocked. Pull to get your synced items." : "The cloud data was deleted. Choose whether to encrypt, then Push.");
         }
 
         void Unlink()
         {
-            sync.SignOut();
+            sync.Unlink();
             pendingPlan = null;
             changingEncryption = confirmingDelete = confirmingUnlink = false;
             F<Border>("SyncConfirm").Visibility = Visibility.Collapsed;
@@ -485,7 +483,9 @@ namespace ClipVault
             if (confirmingDelete)
             {
                 confirmingDelete = false;
-                if (await RunSync("Deleting your account\u2026", () => sync.DeleteAccount())) SyncStatus("Your sync account and its cloud data were deleted.");
+                if (!await RunSync("Deleting the cloud data\u2026", () => sync.DeleteCloudData())) return;
+                Unlink();
+                SyncStatus("The cloud data was deleted and this PC is unlinked.");
                 return;
             }
             var plan = pendingPlan;

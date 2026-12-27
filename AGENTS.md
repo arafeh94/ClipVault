@@ -98,31 +98,22 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
 | `src/Store.cs` | History storage (`%LOCALAPPDATA%\ClipVault\index.json`, `items\`) |
 | `src/PopupWindow.cs` | Popup UI logic |
 | `src/Theme.cs` | Theme colors, icons, Ask Claude launcher |
-| `src/SyncService.cs` | Manual Push/Pull of pinned text, tags and folders through ClipVault's Firebase project `clipvault-a24db` (Firestore REST + Email/Password; API key built in). Optional end-to-end encryption per account (passphrase -> PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256). Newer change wins; tombstones for deletes/unpins. Network calls run off the UI thread. |
+| `src/SyncService.cs` | Manual Push/Pull of pinned text, tags and folders through the ocikv key-value server (address built in, API key entered in Settings and kept with DPAPI). Optional end-to-end encryption (passphrase -> PBKDF2-SHA256 -> AES-256-CBC + HMAC-SHA256). Newer change wins; tombstones for deletes/unpins. Network calls run off the UI thread. |
 | `src/Emoji.cs`, `src/Emojis.txt` | Color emoji rendering and the emoji list |
 
 Command-line switches: `--startup` (quiet start, used by autostart), `--settings` (opens Settings, also in a running copy),
 `--portable` (run without installing). Run from anywhere else, `ClipVault.exe` installs itself to
 `%LOCALAPPDATA%\Programs\ClipVault` (this is how the GitHub release installs).
 
-## Sync server (Firebase project `clipvault-a24db`)
+## Sync server (ocikv)
 
-Firestore documents live under `users/{uid}/items|tags|folders/{id}` as `{ data: bytes, state, updated }` (`data` = 1 flag byte +
-gzip JSON, plain = 1 / encrypted = 2) and `users/{uid}/meta/key` (`mode`, `salt`, `iter`, `check`, `updated`).
-Firestore rules to publish (Firestore > Rules), which also cap entry size so the project can't be used as free storage:
+Everything is one JSON value, `sync` in the namespace `clipvault`, read with GET and replaced whole with PUT (16 MB limit), so a
+Push or a passphrase change can't end up half done:
 
-```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{uid}/{coll}/{doc} {
-      function owner() { return request.auth != null && request.auth.uid == uid; }
-      allow read, delete: if owner();
-      allow create, update: if owner()
-        && coll in ['items', 'tags', 'folders', 'meta']
-        && request.resource.data.keys().hasOnly(['data', 'state', 'updated', 'mode', 'salt', 'iter', 'check'])
-        && (!('data' in request.resource.data) || request.resource.data.data.size() < 512000);
-    }
-  }
-}
-```
+`{ version, id, meta: { mode, salt, iter, check }, docs: { "items|tags|folders/{id}": { data, state, updated } } }`
+
+- `data` = base64 of 1 flag byte + gzip JSON (plain = 1 / encrypted = 2). `id` is random per cloud copy: when it changes, a PC
+  forgets what it had marked as synced and compares everything again.
+- Push reads the value again right before writing and stops if another PC changed it since the preview.
+- **Never put an API key in the code, docs or commits**: this repo is public.
+- To test, use `new SyncService(store, url)` with stores in temporary folders and a throwaway key, never the real namespace.

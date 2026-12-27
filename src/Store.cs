@@ -76,15 +76,12 @@ namespace ClipVault
         [DataMember] public string TranslateTo;     // target language of the card's "Translate" rewrite
         [DataMember] public double UiScale = 1.0;   // 1.0 = same size as the Windows clipboard panel
         [DataMember] public List<string> RecentEmoji = new List<string>();
-        // Sync through ClipVault's Firebase project. Token and key are encrypted for this Windows user (DPAPI).
+        // Sync through the ocikv server. Both keys are encrypted for this Windows user (DPAPI).
         [DataMember] public bool SyncEnabled;
-        [DataMember] public string SyncApiKey;     // (unused since 1.2: the project is built in)
-        [DataMember] public string SyncProjectId;  // (unused since 1.2)
-        [DataMember] public string SyncMode;       // the account's storage: "plain", "aes", or null = not chosen yet
-        [DataMember] public string SyncKey;        // derived encryption key (aes accounts)
-        [DataMember] public string SyncEmail;
-        [DataMember] public string SyncUid;
-        [DataMember] public string SyncToken;
+        [DataMember] public string SyncServerKey;  // the API key
+        [DataMember] public string SyncCloudId;    // the cloud copy that Index.Synced belongs to
+        [DataMember] public string SyncMode;       // how the cloud data is stored: "plain", "aes", or null = not chosen yet
+        [DataMember] public string SyncKey;        // derived encryption key ("aes")
         [DataMember] public long LastPush;
         [DataMember] public long LastPull;
 

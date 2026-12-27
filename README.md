@@ -17,7 +17,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Opens at your text cursor**, found the way Windows does it (UI Automation), in Chrome, VS Code, Terminal, Office and classic apps.
 - **Size** setting (100-150%) to make text and the popup bigger.
 - Follows Windows **light/dark mode** and **accent color**, with the Windows 11 acrylic backdrop.
-- **Sync between PCs** (optional): pinned text (with its notes), tags and folders with an account, optionally end-to-end encrypted. Manual **Push** / **Pull** with a preview; the newer change wins.
+- **Sync between PCs** (optional): pinned text (with its notes), tags and folders with an API key, optionally end-to-end encrypted. Manual **Push** / **Pull** with a preview; the newer change wins.
 - **Private.** No telemetry, and no network access unless you set up Sync and press Push or Pull. Everything else stays in `%LOCALAPPDATA%\ClipVault`.
 
 ## Screenshots
@@ -59,7 +59,7 @@ Sync copies your **pinned text items, tags (with built-in icons) and folders** b
 Images, files, unpinned history and settings stay on each PC. It's **off by default**, and nothing is sent until you press **Push** or **Pull**.
 
 1. **Win+V → ⚙ → Sync between PCs** (switch it on).
-2. **Create account** with your email and a password (first PC), or **Sign in** (other PCs).
+2. Enter your **API key** and press **Connect**. Each PC asks once and keeps it encrypted for your Windows user. ClipVault doesn't give out keys: they come from the owner of the sync server.
 3. On the first PC, choose an **encryption passphrase**, or leave it empty:
    - **With a passphrase**, everything is encrypted on your PC before upload (AES-256, key derived from the passphrase with PBKDF2-SHA256). Nobody else can read it, including the server's owner. Other PCs ask for the passphrase once. It can't be recovered if you forget it.
    - **Without one**, data is stored compressed but readable on the server.
@@ -67,8 +67,8 @@ Images, files, unpinned history and settings stay on each PC. It's **off by defa
 4. **⬆ Push** sends this PC's changes; **⬇ Pull** brings in the cloud's. Both show what will change first.
 
 When the same item changed on two PCs, **the newer change wins**. Unpinning an item unpins it on the other PCs (it stays in their history); deleting deletes.
-**Unlink this PC** stops syncing this PC and forgets the account (your items stay; the cloud and other PCs are untouched).
-**Delete account** (in the same card) removes your account and everything it stored.
+**Unlink this PC** stops syncing this PC and forgets the API key (your items stay; the cloud and other PCs are untouched).
+**Delete cloud data** (in the same card) removes everything sync stored on the server.
 
 ## Install
 
