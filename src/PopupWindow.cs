@@ -143,7 +143,7 @@ namespace ClipVault
             set { if (actionsShown != value) { actionsShown = value; Notify("ActionsShown"); } }
         }
 
-        // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Paint and on links, one more on pinned cards), so the slide is always 3 buttons wide.
+        // Actions wrap 3 per row (5 on most cards, 6 on images with Open in Retouch and on links, one more on pinned cards), so the slide is always 3 buttons wide.
         int StripWidth { get { return 118; } } // 3 buttons (34 px) per row + margins
         public GridLength ActionsWidth { get { return new GridLength(StripWidth); } }
         public Thickness StripMargin { get { return new Thickness(0, 0, -StripWidth, 0); } }
@@ -1586,7 +1586,7 @@ namespace ClipVault
                     Collapse(vm, () => { store.SetPin(item, !item.Pinned, null); AppearAfterMove(vm); });
                     break;
                 case "tagmenu": ShowTagMenu(btn, vm); break;
-                case "paint": OpenInPaint(vm); break;
+                case "retouch": OpenInRetouch(vm); break;
                 case "openlink": OpenLink(vm); break;
                 case "expand": Expand(vm); break;
                 case "note":
@@ -1760,22 +1760,20 @@ namespace ClipVault
             }), System.Windows.Threading.DispatcherPriority.Background);
         }
 
-        /// <summary>Opens a copy of the image in Paint, so edits never change the stored history item.</summary>
-        void OpenInPaint(ItemVM vm)
+        /// <summary>Opens a copy of the image in Retouch, so edits never change the stored history item. Without Retouch, its page in My Apps.</summary>
+        async void OpenInRetouch(ItemVM vm)
         {
             try
             {
-                string dir = Path.Combine(Path.GetTempPath(), "ClipVault");
-                Directory.CreateDirectory(dir);
-                string copy = Path.Combine(dir, "Clipboard " + new DateTime(vm.Item.Created).ToLocalTime().ToString("yyyy-MM-dd HHmmss") + ".png");
-                File.Copy(store.FilePath(vm.Item, ".png"), copy, true);
+                string picture = store.FilePath(vm.Item, ".png");
+                string name = "Clipboard " + new DateTime(vm.Item.Created).ToLocalTime().ToString("yyyy-MM-dd HHmmss") + ".png";
                 HidePopup();
-                using (Process.Start(new ProcessStartInfo("mspaint.exe", Native.QuoteArg(copy)) { UseShellExecute = true })) { }
+                await Retouch.Open(picture, name, sync);
             }
             catch (Exception ex)
             {
                 Log.Write(ex);
-                MessageBox.Show("Couldn't open Paint: " + ex.Message, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("Couldn't open Retouch: " + ex.Message, "ClipVault", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 

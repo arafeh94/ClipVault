@@ -19,7 +19,7 @@ using MyAppsSdk;
 /// <summary>Stands in for My Apps: gives the app a key of this person's account.</summary>
 sealed class PretendStore
 {
-    public readonly string Pipe = "MyApps.clipvault-test." + Guid.NewGuid().ToString("N"); public string Who; readonly string machine; public readonly ManualResetEvent Go = new ManualResetEvent(true);
+    public readonly string Pipe = "MyApps.clipvault-test." + Guid.NewGuid().ToString("N"); public string Who; public volatile string Last; readonly string machine; public readonly ManualResetEvent Go = new ManualResetEvent(true);
     public PretendStore(string machine, string who) { this.machine = machine; Who = who; new Thread(Serve) { IsBackground = true }.Start(); }
     void Serve()
     {
@@ -27,7 +27,7 @@ sealed class PretendStore
             using (var p = new NamedPipeServerStream(Pipe, PipeDirection.InOut, 1))
                 try
                 {
-                    p.WaitForConnection(); if (new StreamReader(p, new UTF8Encoding(false)).ReadLine() == null) continue; Go.WaitOne();
+                    p.WaitForConnection(); var line = new StreamReader(p, new UTF8Encoding(false)).ReadLine(); if (line == null) continue; Last = line; Go.WaitOne();
                     var b = Encoding.UTF8.GetBytes(T.Control("/key?who=" + Who + "&machine=" + machine) + "\n"); p.Write(b, 0, b.Length); p.WaitForPipeDrain();
                 }
                 catch (IOException) { }
@@ -37,8 +37,9 @@ sealed class PretendStore
 sealed class Pc
 {
     public Store Store; public SyncService Sync; public readonly PretendStore MyApps; readonly string root; public readonly string Name; public string Exe = Assembly.GetExecutingAssembly().Location;
-    public Pc(string name, string who) { Name = name; root = Path.Combine(T.Root, name); MyApps = new PretendStore(name, who); Open(); }
-    public void Open() { T.Ui(() => { Store = new Store(root); Store.Load(); Sync = new SyncService(Store, new CloudOptions { Server = T.Server, MyApps = Exe, MyAppsPipe = MyApps.Pipe }); T.ManyDevices(); Sync.Start(); Running.Add(this); }); }
+    public readonly List<string> Pages = new List<string>();
+    public Pc(string name, string who, string myApps = null) { Name = name; Exe = myApps ?? Exe; root = Path.Combine(T.Root, name); MyApps = new PretendStore(name, who); Open(); }
+    public void Open() { T.Ui(() => { Store = new Store(root); Store.Load(); Sync = new SyncService(Store, new CloudOptions { Server = T.Server, MyApps = Exe, MyAppsPipe = MyApps.Pipe, OpenPage = Pages.Add }); T.ManyDevices(); Sync.Start(); Running.Add(this); }); }
     public void Close() { T.Ui(() => { Running.Remove(this); Sync.Dispose(); }); }
     /// <summary>Said when a check fails.</summary>
     public static readonly List<Pc> Running = new List<Pc>();
@@ -337,8 +338,22 @@ static class T
         shot("all"); Check("All has what was copied here and the pins", cards() == 3); tab(2); Thread.Sleep(300); Check("Images has none of the phone's copies", cards() == 0); tab(4); Thread.Sleep(300); Check("Synced has the phone's four copies, no pins", cards() == 4); shot("synced");
         press("ClearAll"); Thread.Sleep(300); Check("Clear all on Synced clears only that", cards() == 0 && Ask(() => pc.Store.Index.Items.Count) == 3);
         Ui(() => { foreach (var t in new[] { "Home:E80F", "Letters:E715", "Saved:E734" }) { pc.Store.AddTag(t.Split(':')[0]); pc.Store.SetTagIcon(t.Split(':')[0], "glyph:" + t.Split(':')[1]); } }); Thread.Sleep(300); tab(10); shot("many-tags");
+        // The picture button: Retouch when it is here, else its page in My Apps, else on the web
+        var photo = pc.PinPicture(60, 40, System.Drawing.Color.Red); tab(2); Thread.Sleep(500);
+        Action retouch = () => { Ui(w.Show); tab(0); Thread.Sleep(400); tab(2); Thread.Sleep(600); Ui(() => { w.UpdateLayout(); var b = Buttons(root).First(x => x.Tag as string == "retouch" && ((ItemVM)x.DataContext).Item == photo); b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, b)); }); };
+        var usual = Retouch.Start; string exe = null, opened = null; Retouch.Start = (e, f) => { exe = e; opened = f; };
+        Retouch.Exe = Assembly.GetExecutingAssembly().Location; retouch(); Until("a picture opens in Retouch", () => opened != null);
+        Check("as a copy, the same picture", exe == Retouch.Exe && opened != pc.Store.FilePath(photo, ".png") && Path.GetFileName(opened).StartsWith("Clipboard ") && File.ReadAllBytes(opened).SequenceEqual(File.ReadAllBytes(pc.Store.FilePath(photo, ".png")))); File.Delete(opened); opened = null;
+        Retouch.Exe = Path.Combine(Root, "none", "Retouch.exe"); var pages = pc.Pages.Count; retouch(); Until("without Retouch its page opens in My Apps", () => pc.MyApps.Last != null && pc.MyApps.Last.Contains("\"want\":\"open\"") && pc.MyApps.Last.Contains("com.arafeh.retouch")); Check("and not on the web", pc.Pages.Count == pages && opened == null);
+        var none = new Pc("nostore", "Kim", Path.Combine(Root, "none", "MyApps.exe")); var going = Retouch.Open("x.png", "x.png", none.Sync); going.Wait(20000); Check("without My Apps it is the web page", none.Pages.SequenceEqual(new[] { Server + "/app/com.arafeh.retouch" }) && opened == null && none.MyApps.Last == null); none.Close(); Retouch.Start = usual;
         Check("the panel never had the keyboard", Ask(() => !w.IsActive && !w.IsKeyboardFocusWithin) && GetForegroundWindow() != hwnd);
         Ui(() => { w.Close(); Theme.Force = null; Theme.Apply(); }); phone.Close(); pc.Close();
+    }
+
+    static IEnumerable<Button> Buttons(DependencyObject o)
+    {
+        if (o is Button) yield return (Button)o;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) foreach (var b in Buttons(VisualTreeHelper.GetChild(o, i))) yield return b;
     }
 
     static void Shots(string folder)

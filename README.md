@@ -13,6 +13,7 @@ A clipboard history for Windows 11 that looks and works like the built-in **Win+
 - **Card actions.** Click **⋯** on a card to slide out:
   - **Ask Claude**: sends the item to your latest Claude Code conversation (`claude --continue "<item>"`)
   - **Paste as plain text** (text), **Save as…** (images), **Open location** (files)
+  - **Open in Retouch** (images): edits a copy; without Retouch, its page in My Apps opens
   - **Tag** (pin into one of your tags), and **Delete**
 - **Clear all** removes everything except pinned items. On the Synced tab it empties only that list, on this PC.
 - **Opens at your text cursor**, found the way Windows does it (UI Automation), in Chrome, VS Code, Terminal, Office and classic apps.

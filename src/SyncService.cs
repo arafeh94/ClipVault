@@ -174,6 +174,9 @@ namespace ClipVault
             Tell();
         }
 
+        /// <summary>Opens the page of another app in My Apps, or on the web without My Apps. Says nothing on the Sync card: throws what went wrong.</summary>
+        public Task OpenApp(string package) { return cloud.OpenMyApps(package); }
+
         public void Dispose()
         {
             soon.Stop();

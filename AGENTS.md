@@ -101,7 +101,8 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1 -RemoveData   # also dele
 | `src/Theme.cs` | Theme colors, icons, Ask Claude launcher |
 | `src/SyncService.cs` | Automatic sync of pinned text and pictures, tags and folders: finds what changed in the store and hands it to the SDK, and applies what other devices changed. Newer change wins. |
 | `src/CopySync.cs` | What is copied: sends it, and keeps what the other devices copied |
-| `src/MyAppsCloud.cs` | The My Apps SDK, copied from github.com/arafeh94/myapps-sdk (`windows/MyAppsCloud.cs`, commit 29916a5). **Don't edit it here**: change it there and copy it again. |
+| `src/MyAppsCloud.cs` | The My Apps SDK, copied from github.com/arafeh94/myapps-sdk (`windows/MyAppsCloud.cs`, commit 0f6ddf0). **Don't edit it here**: change it there and copy it again. |
+| `src/Retouch.cs` | Opens a picture in Retouch, or Retouch's page in My Apps or on the web when it is not installed |
 | `src/Emoji.cs`, `src/Emojis.txt` | Color emoji rendering and the emoji list |
 
 Command-line switches: `--startup` (quiet start, used by autostart), `--settings` (opens Settings, also in a running copy),
