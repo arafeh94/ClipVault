@@ -65,7 +65,7 @@ namespace MyAppsSdk
         public string Package;
         /// <summary>A folder of the app. The SDK keeps its key and the changes not sent yet there, encrypted for this Windows user.</summary>
         public string Folder;
-        public string Server = "https://ocivm0.tail663633.ts.net:10000";
+        public string Server = "https://apps.ngrol.de";
         /// <summary>Where My Apps is, and what it listens on. Only tests change these.</summary>
         public string MyApps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "MyApps", "MyApps.exe");
         public string MyAppsPipe;

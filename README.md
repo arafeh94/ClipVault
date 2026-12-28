@@ -65,7 +65,7 @@ Your account holds the last 10 copies of each device, until newer ones take thei
 private, or what you copy while saving is paused. To stop it, turn off **⚙ → Sync → Sync what I copy**: this PC then sends no more copies and takes back
 the ones it sent. It still receives.
 
-1. Install [My Apps](https://is.gd/appstor), and ClipVault from it.
+1. Install [My Apps](https://apps.ngrol.de), and ClipVault from it.
 2. **Win+V → ⚙ → Sync → Sign in with My Apps**, then **Allow**.
 
 After that a change is sent right away and arrives on your other devices by itself. Offline changes are sent later. When the same item changed in
