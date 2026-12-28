@@ -31,11 +31,6 @@ namespace ClipVault
             catch { return fallback; }
         }
 
-        public static bool TaskbarIsLight
-        {
-            get { return ReadDword(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 0) == 1; }
-        }
-
         static Color Accent()
         {
             int abgr = ReadDword(@"Software\Microsoft\Windows\DWM", "AccentColor", unchecked((int)0xFFD47800));
@@ -144,27 +139,11 @@ namespace ClipVault
             }
         }
 
-        /// <summary>Tray icon: the Fluent "paste" glyph, white or black to match the taskbar.</summary>
-        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
-
-        public static System.Drawing.Icon MakeTrayIcon()
+        /// <summary>The app's icon at the size the tray shows, so Windows doesn't have to scale it.</summary>
+        public static System.Drawing.Icon TrayIcon()
         {
-            using (var bmp = new System.Drawing.Bitmap(32, 32))
-            using (var g = System.Drawing.Graphics.FromImage(bmp))
-            {
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                string family = System.Drawing.FontFamily.Families.Any(f => f.Name == "Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets";
-                using (var font = new System.Drawing.Font(family, 20, System.Drawing.GraphicsUnit.Pixel))
-                using (var brush = new System.Drawing.SolidBrush(TaskbarIsLight ? System.Drawing.Color.Black : System.Drawing.Color.White))
-                {
-                    var sf = new System.Drawing.StringFormat { Alignment = System.Drawing.StringAlignment.Center, LineAlignment = System.Drawing.StringAlignment.Center };
-                    g.DrawString("\uE77F", font, brush, new System.Drawing.RectangleF(0, 1, 32, 32), sf);
-                }
-                // GetHicon creates a GDI icon that .NET never frees: copy it, then destroy the original.
-                IntPtr h = bmp.GetHicon();
-                try { using (var tmp = System.Drawing.Icon.FromHandle(h)) return (System.Drawing.Icon)tmp.Clone(); }
-                finally { DestroyIcon(h); }
-            }
+            using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("ClipVault.ico"))
+                return new System.Drawing.Icon(s, System.Windows.Forms.SystemInformation.SmallIconSize);
         }
     }
 

@@ -34,7 +34,6 @@ namespace ClipVault
         static PopupWindow popup;
         static SyncService sync;
         static Forms.NotifyIcon tray;
-        static bool trayLight = Theme.TaskbarIsLight;
 
         [STAThread]
         public static int Main(string[] args)
@@ -114,21 +113,7 @@ namespace ClipVault
                     "ClipVault", MessageBoxButton.OK, MessageBoxImage.Information)));
 
             // Follow light/dark and accent changes.
-            SystemEvents.UserPreferenceChanged += (s, e) => app.Dispatcher.BeginInvoke(new Action(() =>
-            {
-                Theme.Apply();
-                if (tray != null)
-                {
-                    bool light = Theme.TaskbarIsLight;
-                    if (light != trayLight) // only redraw the tray icon when the taskbar color really changed
-                    {
-                        trayLight = light;
-                        var old = tray.Icon;
-                        tray.Icon = Theme.MakeTrayIcon();
-                        if (old != null) old.Dispose();
-                    }
-                }
-            }));
+            SystemEvents.UserPreferenceChanged += (s, e) => app.Dispatcher.BeginInvoke(new Action(Theme.Apply));
 
             app.Run();
 
@@ -141,7 +126,7 @@ namespace ClipVault
 
         static void SetupTray(bool quiet)
         {
-            tray = new Forms.NotifyIcon { Icon = Theme.MakeTrayIcon(), Text = "ClipVault \u2014 Win+V to open", Visible = true };
+            tray = new Forms.NotifyIcon { Icon = Theme.TrayIcon(), Text = "ClipVault \u2014 Win+V to open", Visible = true };
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("Open history  (Win+V)", null, delegate { popup.ShowAt(Native.GetForegroundWindow()); });
             var pause = new Forms.ToolStripMenuItem("Pause saving") { CheckOnClick = true };

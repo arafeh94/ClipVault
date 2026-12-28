@@ -1,4 +1,5 @@
 bin/
 *.exe
 *.ico
+!src/ClipVault.ico
 *.pdb
